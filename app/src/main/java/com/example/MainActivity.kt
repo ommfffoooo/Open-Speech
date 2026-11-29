@@ -242,11 +242,20 @@ class SpeechViewModel(application: Application) : AndroidViewModel(application) 
     private val _userLevel = MutableStateFlow(CefrLevel.B1)
     val userLevel: StateFlow<CefrLevel> = _userLevel.asStateFlow()
 
-    private val _currentPrompt = MutableStateFlow(
-        PromptLibrary.prompts.first { it.id == "work_b1_1" }
-    )
+    private val _currentPrompt = MutableStateFlow(PromptLibrary.prompts.random())
     val currentPrompt: StateFlow<PracticePrompt> = _currentPrompt.asStateFlow()
     private val recentPromptIds = ArrayDeque<String>(6)
+
+    // Prompts the learner has already practiced (loaded from saved sessions at startup).
+    private val practicedPromptIds = mutableSetOf<String>()
+
+    /** Random prompt that avoids [exclude] and prefers ones never practiced. */
+    private fun pickFreshPrompt(exclude: Set<String>): PracticePrompt {
+        val all = PromptLibrary.prompts
+        return all.filter { it.id !in exclude && it.id !in practicedPromptIds }.randomOrNull()
+            ?: all.filter { it.id !in exclude }.randomOrNull()
+            ?: all.random()
+    }
 
     private val _showOnboarding = MutableStateFlow(false)
     val showOnboarding: StateFlow<Boolean> = _showOnboarding.asStateFlow()
@@ -259,6 +268,10 @@ class SpeechViewModel(application: Application) : AndroidViewModel(application) 
             // Start follow-up collectors so later changes (e.g. goal edits) stick.
             launch { prefs.dailyGoalMinutes.collect { _dailyGoalMinutes.value = it } }
             launch { prefs.userLevel.collect { _userLevel.value = it } }
+            practicedPromptIds.addAll(sessionDao.getRecentSessions(1000).map { it.promptId })
+            if (_currentPrompt.value.id in practicedPromptIds) {
+                _currentPrompt.value = pickFreshPrompt(emptySet())
+            }
             refreshProgress()
         }
     }
@@ -344,7 +357,7 @@ class SpeechViewModel(application: Application) : AndroidViewModel(application) 
         }
         aiSuggestedPromptId = null
         _currentPrompt.value =
-            suggested ?: PromptLibrary.next(recentPromptIds.toSet(), _userLevel.value)
+            suggested ?: pickFreshPrompt(recentPromptIds.toSet())
     }
 
     /** Asks Gemini (in the background) which topic suits the learner next. */
@@ -649,6 +662,7 @@ class SpeechViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 )
                 lastInsertedSessionId = insertedId
+                practicedPromptIds.add(prompt.id)
                 if (redrill != null) {
                     _redrillAttempt.value = priorRedrills + 1
                     _redrillCounts.value = _redrillCounts.value +
