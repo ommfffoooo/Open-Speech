@@ -769,8 +769,28 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Remembered choice; first launch follows the phone's dark setting.
+        val themePrefs = getSharedPreferences("openspeech_theme", Context.MODE_PRIVATE)
+        ThemeState.isDark = if (themePrefs.contains("dark")) {
+            themePrefs.getBoolean("dark", false)
+        } else {
+            (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+                android.content.res.Configuration.UI_MODE_NIGHT_YES
+        }
         setContent {
-            OpenSpeechTheme {
+            val dark = ThemeState.isDark
+            SideEffect {
+                val bars = if (dark) {
+                    androidx.activity.SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                } else {
+                    androidx.activity.SystemBarStyle.light(
+                        android.graphics.Color.TRANSPARENT,
+                        android.graphics.Color.TRANSPARENT
+                    )
+                }
+                enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
+            }
+            OpenSpeechTheme(darkTheme = dark, dynamicColor = !dark) {
                 Scaffold(
                     modifier = Modifier.fillMaxSize(),
                     containerColor = BackgroundLight,
@@ -1031,13 +1051,31 @@ fun DashboardScreen(
                 Spacer(modifier = Modifier.height(16.dp))
             }
 
-            Text(
-                text = "Open Speech",
-                style = MaterialTheme.typography.headlineMedium.copy(
-                    fontWeight = FontWeight.Bold,
-                    color = TextPrimary
-                )
-            )
+            val themeContext = LocalContext.current
+Box(modifier = Modifier.fillMaxWidth()) {
+    Text(
+        text = "Open Speech",
+        style = MaterialTheme.typography.headlineMedium.copy(
+            fontWeight = FontWeight.Bold,
+            color = TextPrimary
+        ),
+        modifier = Modifier.align(Alignment.Center)
+    )
+    IconButton(
+        onClick = {
+            ThemeState.isDark = !ThemeState.isDark
+            themeContext.getSharedPreferences("openspeech_theme", Context.MODE_PRIVATE)
+                .edit().putBoolean("dark", ThemeState.isDark).apply()
+        },
+        modifier = Modifier.align(Alignment.CenterEnd)
+    ) {
+        Icon(
+            imageVector = if (ThemeState.isDark) Icons.Default.LightMode else Icons.Default.DarkMode,
+            contentDescription = "Toggle dark mode",
+            tint = TextPrimary
+        )
+    }
+}
             Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = "Timed speaking sessions with AI fluency feedback",
