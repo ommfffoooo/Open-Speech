@@ -218,7 +218,64 @@ class GeminiPronunciationService {
             throw AnalysisException("Could not reach Gemini (${e.message}). Check your connection and retry.")
         }
     }
+    /**
+     * Asks Gemini to pick the best next prompt from [candidates] based on the
+     * learner's recent results. Returns the chosen id, or null on any failure.
+     */
+    suspend fun pickNextPrompt(
+        candidates: List<PracticePrompt>,
+        recentSummary: String
+    ): String? = withContext(Dispatchers.IO) {
+        if (!isApiKeyConfigured() || candidates.isEmpty()) return@withContext null
+        try {
+            val list = candidates.joinToString("\n") { "${it.id}: ${it.text}" }
+            val instruction = """
+                You are an English speaking coach choosing the next practice topic.
+                The learner's most recent sessions (newest first):
+                $recentSummary
 
+                Choose ONE topic from the list below that best targets the learner's weaknesses.
+                Many fillers or pauses: pick a familiar personal topic to build fluency.
+                Low grammar accuracy: pick a topic that invites clear, structured sentences.
+                Strong scores: pick a harder opinion or abstract topic. Prefer variety.
+                Topics:
+                $list
+
+                Reply strictly as JSON: {"id": "<one id from the list>"}
+            """.trimIndent()
+            val parts = JSONArray().put(JSONObject().put("text", instruction))
+            val body = JSONObject()
+                .put("contents", JSONArray().put(JSONObject().put("parts", parts)))
+                .put(
+                    "generationConfig",
+                    JSONObject()
+                        .put("responseMimeType", "application/json")
+                        .put("temperature", 0.7)
+                )
+            val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${BuildConfig.GEMINI_API_KEY}"
+            val request = Request.Builder()
+                .url(url)
+                .post(body.toString().toRequestBody(jsonMediaType))
+                .build()
+            val client = okHttpClient.newBuilder().callTimeout(20, TimeUnit.SECONDS).build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@withContext null
+                val raw = response.body?.string() ?: return@withContext null
+                val text = JSONObject(raw)
+                    .optJSONArray("candidates")?.optJSONObject(0)
+                    ?.optJSONObject("content")?.optJSONArray("parts")
+                    ?.optJSONObject(0)?.optString("text") ?: return@withContext null
+                val clean = text.trim()
+                    .removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+                val id = JSONObject(clean).optString("id", "")
+                if (candidates.any { it.id == id }) id else null
+            }
+        } catch (e: Exception) {
+            Log.e("GeminiAI", "Prompt suggestion failed", e)
+            null
+        }
+    }
+    
     fun isApiKeyConfigured(): Boolean {
         val apiKey = BuildConfig.GEMINI_API_KEY
         return apiKey.isNotBlank() && apiKey != "MY_GEMINI_API_KEY"
