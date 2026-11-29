@@ -654,6 +654,7 @@ class SpeechViewModel(application: Application) : AndroidViewModel(application) 
                 refreshProgress()
 
                 _analysisUiState.value = AnalysisUiState.Idle
+                if (redrill == null) prefetchNextPromptSuggestion()
                 // Self-assessment is only meaningful for full sessions, not 30s re-drills.
                 // (Skipping it here also keeps lastInsertedSessionId → parent linkage intact.)
                 _showSelfAssessmentDialog.value = (redrill == null)
