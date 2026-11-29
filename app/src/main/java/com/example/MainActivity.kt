@@ -327,13 +327,51 @@ class SpeechViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /** F9: rotates to the next prompt for the user's level, avoiding recent repeats. */
+        private var aiSuggestedPromptId: String? = null
+    private var suggestionJob: Job? = null
+
     fun requestNewPrompt() {
         _previousAttempt.value = null
         _currentSelfAssessment.value = null
         clearRedrillState()
         recentPromptIds.addLast(_currentPrompt.value.id)
         while (recentPromptIds.size > 5) recentPromptIds.removeFirst()
-        _currentPrompt.value = PromptLibrary.next(recentPromptIds.toSet(), _userLevel.value)
+        val suggested = aiSuggestedPromptId?.let { id ->
+            PromptLibrary.prompts.firstOrNull { it.id == id }
+        }
+        aiSuggestedPromptId = null
+        _currentPrompt.value =
+            suggested ?: PromptLibrary.next(recentPromptIds.toSet(), _userLevel.value)
+    }
+
+    /** Asks Gemini (in the background) which topic suits the learner next. */
+    private fun prefetchNextPromptSuggestion() {
+        suggestionJob?.cancel()
+        suggestionJob = viewModelScope.launch {
+            try {
+                val recent = sessionDao.getRecentSessions(8)
+                    .filter { !it.isDemo && !it.isRedrill }
+                if (recent.isEmpty()) return@launch
+                val exclude = recentPromptIds.toSet() + _currentPrompt.value.id
+                val candidates = PromptLibrary.prompts
+                    .filter { it.id !in exclude }
+                    .shuffled()
+                    .take(25)
+                if (candidates.isEmpty()) return@launch
+                val summary = recent.joinToString("\n") { s ->
+                    val topic = PromptLibrary.prompts.firstOrNull { it.id == s.promptId }?.text
+                        ?: "custom topic"
+                    "- \"$topic\": score ${s.score}, ${s.wpm} WPM, ${s.pauses} pauses, " +
+                        "${s.fillers} fillers, grammar ${s.accuracy}%, ${s.durationSec}s"
+                }
+                val id = geminiService.pickNextPrompt(candidates, summary)
+                if (id != null) aiSuggestedPromptId = id
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Ignore: the random pick is used instead.
+            }
+        }
     }
 
     /** Feature 12: Saves user's self-ratings and attaches them to the session. */
