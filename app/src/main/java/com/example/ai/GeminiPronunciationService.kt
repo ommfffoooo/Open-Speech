@@ -49,8 +49,12 @@ data class PronunciationAccentFeedback(
     val isRealAiGenerated: Boolean = true,
     val cefr: String? = null,
     val cefrJustification: String = "",
-    val sentenceCorrections: List<SentenceCorrection> = emptyList()
+    val sentenceCorrections: List<SentenceCorrection> = emptyList(),
+    val improvedVersion: String = "",
+    val wordUpgrades: List<WordUpgrade> = emptyList()
 )
+
+data class WordUpgrade(val original: String, val better: String)
 
 /** Thrown when a real (API-key) analysis fails: network, HTTP error, or bad payload (F8). */
 class AnalysisException(message: String) : Exception(message)
@@ -112,6 +116,13 @@ class GeminiPronunciationService {
                 sentence the learner said; "correctedSentence" is the minimal correction of that
                 sentence; "rule" is a one-line grammar/usage rule (max 15 words). If the speech has
                 no clear errors, return an empty array.
+
+                For "improvedVersion", rewrite what the learner actually said as a corrected,
+                natural, well-organised answer to the practice prompt. Keep their ideas, meaning
+                and first-person voice, fix grammar, smooth the phrasing, and use richer natural
+                vocabulary where it helps. Keep it about the same length as their answer.
+                For "wordUpgrades", list up to 4 words or phrases the learner really used, each
+                with a stronger alternative.
                 
                 You must return your output strictly in JSON with the following structure:
                 {
@@ -148,6 +159,11 @@ class GeminiPronunciationService {
                       "rule": "Use 'for' (not 'since') with a length of time."
                     }
                   ],
+                  "improvedVersion": "The polished model answer described above",
+                  "wordUpgrades": [
+                    { "original": "very good", "better": "excellent" }
+                  ],
+                                    
                   "recommendations": [
                     "Practice linking vowel-to-vowel transitions smoothly.",
                     "Slow down slightly on polysyllabic terminology for crisper articulation."
@@ -349,6 +365,19 @@ class GeminiPronunciationService {
             val cefr = obj.optString("cefr", "").ifBlank { null }
             val cefrJustification = obj.optString("cefrJustification", "")
 
+            val upgradesList = mutableListOf<WordUpgrade>()
+            val upgradesArray = obj.optJSONArray("wordUpgrades")
+            if (upgradesArray != null) {
+                for (i in 0 until upgradesArray.length()) {
+                    val u = upgradesArray.optJSONObject(i) ?: continue
+                    val original = u.optString("original", "").trim()
+                    val better = u.optString("better", "").trim()
+                    if (original.isNotEmpty() && better.isNotEmpty()) {
+                        upgradesList.add(WordUpgrade(original, better))
+                    }
+                }
+            }
+            
             // Feature 19: sentence corrections for the "Say it again" re-drill loop.
             // Tolerate older/missing payloads — an empty list simply hides the section.
             val correctionsList = mutableListOf<SentenceCorrection>()
@@ -386,7 +415,9 @@ class GeminiPronunciationService {
                 isRealAiGenerated = isRealAi,
                 cefr = cefr,
                 cefrJustification = cefrJustification,
-                sentenceCorrections = correctionsList.take(4)
+                sentenceCorrections = correctionsList.take(4),
+                improvedVersion = obj.optString("improvedVersion", "").trim(),
+                wordUpgrades = upgradesList.take(4)
             )
         } catch (e: Exception) {
             Log.e("GeminiAI", "Failed to parse Gemini feedback JSON", e)
