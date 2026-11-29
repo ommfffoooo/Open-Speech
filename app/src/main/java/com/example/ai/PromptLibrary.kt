@@ -2,7 +2,8 @@ package com.example.ai
 
 /**
  * Prompt library replacing the single hardcoded `currentPrompt` (F9).
- * 24 prompts across A2–C1 x Work / School / Daily life / IELTS preparation.
+ * Original A2-C1 prompts plus 30 custom topics. Prompts are picked from the
+ * whole list regardless of level.
  */
 enum class PromptCategory(val label: String) {
     WORK("Work"),
@@ -20,7 +21,44 @@ data class PracticePrompt(
 )
 
 object PromptLibrary {
-    val prompts: List<PracticePrompt> = listOf(
+
+    private fun topic(n: Int, text: String) =
+        PracticePrompt("topic_$n", text, CefrLevel.B1, PromptCategory.DAILY_LIFE)
+
+    private val customTopics: List<PracticePrompt> = listOf(
+        topic(1, "My favourite day of the year"),
+        topic(2, "A hobby that changed my life"),
+        topic(3, "The best advice I've ever received"),
+        topic(4, "Why reading books still matters"),
+        topic(5, "My favourite food and why I love it"),
+        topic(6, "A person I admire and why"),
+        topic(7, "The importance of kindness"),
+        topic(8, "If I had a superpower, it would be…"),
+        topic(9, "My morning routine"),
+        topic(10, "A mistake I never want to repeat"),
+        topic(11, "Social media: boon or bane?"),
+        topic(12, "Should mobile phones be allowed in schools?"),
+        topic(13, "Online learning vs. classroom learning"),
+        topic(14, "Is money the key to happiness?"),
+        topic(15, "The impact of technology on our health"),
+        topic(16, "Why every citizen should vote"),
+        topic(17, "Hard work vs. smart work"),
+        topic(18, "Should public transport be free?"),
+        topic(19, "The effects of video games on young people"),
+        topic(20, "Why we should learn a second language"),
+        topic(21, "AI: friend or threat?"),
+        topic(22, "Climate change — what should individuals do?"),
+        topic(23, "Mental health: why we still stigmatise it"),
+        topic(24, "Should college education be free?"),
+        topic(25, "The ethics of animal testing"),
+        topic(26, "Income inequality — causes and solutions"),
+        topic(27, "Is competition good for students?"),
+        topic(28, "The danger of stereotypes in everyday life"),
+        topic(29, "Should people work a 4-day week?"),
+        topic(30, "Privacy vs. convenience in the digital age")
+    )
+
+    private val originalPrompts: List<PracticePrompt> = listOf(
         PracticePrompt("daily_a2_1", "Describe what you usually eat for breakfast and lunch.", CefrLevel.A2, PromptCategory.DAILY_LIFE),
         PracticePrompt("daily_a2_2", "Talk about your family members and what they do every day.", CefrLevel.A2, PromptCategory.DAILY_LIFE),
         PracticePrompt("daily_a2_3", "Describe your home: the rooms, your favourite room, and why you like it.", CefrLevel.A2, PromptCategory.DAILY_LIFE),
@@ -47,18 +85,21 @@ object PromptLibrary {
         PracticePrompt("ielts_c1_2", "Economic growth is often prioritised over environmental protection. Is this justifiable?", CefrLevel.C1, PromptCategory.IELTS, ieltsPart = 3)
     )
 
+    val prompts: List<PracticePrompt> =
+        (customTopics + originalPrompts).map { it.copy(level = CefrLevel.B1) }
+
     /**
-     * Picks a random next prompt for [level], skipping recently used ids so sessions
-     * don't repeat. Falls back to the full list when the level pool is exhausted.
+     * Picks a random next prompt from the whole list, skipping recently used ids so
+     * sessions don't repeat. The level argument is kept for compatibility but ignored.
      */
+    @Suppress("UNUSED_PARAMETER")
     fun next(
         excludeIds: Set<String>,
         level: CefrLevel? = null,
         random: kotlin.random.Random = kotlin.random.Random.Default
     ): PracticePrompt {
-        val pool = if (level != null) prompts.filter { it.level == level } else prompts
+        val pool = prompts
         val available = pool.filter { it.id !in excludeIds }
-            .ifEmpty { prompts.filter { it.id !in excludeIds } }
             .ifEmpty { pool }
         return available.random(random)
     }
