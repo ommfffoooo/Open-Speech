@@ -50,6 +50,7 @@ import com.example.ai.PhoneticTip
 import com.example.ai.PracticePrompt
 import com.example.ai.PromptLibrary
 import com.example.ai.SentenceCorrection
+import com.example.ai.WordUpgrade
 import com.example.audio.AudioRecorderManager
 import com.example.data.OpenSpeechDatabase
 import com.example.data.SessionEntity
@@ -125,7 +126,9 @@ data class SpeechMetrics(
         )
     ),
     val isRealAiGenerated: Boolean = true,
-    val sentenceCorrections: List<SentenceCorrection> = emptyList()
+    val sentenceCorrections: List<SentenceCorrection> = emptyList(),
+    val improvedVersion: String = "",
+    val wordUpgrades: List<WordUpgrade> = emptyList()
 )
 
 data class SelfAssessmentData(
@@ -611,7 +614,9 @@ class SpeechViewModel(application: Application) : AndroidViewModel(application) 
                     accentFeedback = feedbackResult.accentFeedback,
                     phoneticTips = feedbackResult.phoneticTips,
                     isRealAiGenerated = feedbackResult.isRealAiGenerated,
-                    sentenceCorrections = feedbackResult.sentenceCorrections
+                    sentenceCorrections = feedbackResult.sentenceCorrections,
+                    improvedVersion = feedbackResult.improvedVersion,
+                    wordUpgrades = feedbackResult.wordUpgrades
                 )
 
                 // Feature 11: Fetch previous attempt for this prompt before inserting current one
@@ -1892,6 +1897,59 @@ fun ResultScreen(
 
             Spacer(modifier = Modifier.height(14.dp))
 
+                        // A polished version of what the learner said, plus word upgrades.
+            if (metrics.improvedVersion.isNotBlank()) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = SurfaceLight),
+                    border = BorderStroke(1.dp, SuccessGreen.copy(alpha = 0.5f))
+                ) {
+                    Column(modifier = Modifier.padding(18.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = null,
+                                tint = SuccessGreen,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "A better way to say it",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = TextPrimary
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = "\"${metrics.improvedVersion}\"",
+                            style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
+                            color = TextPrimary
+                        )
+                        if (metrics.wordUpgrades.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = "Word upgrades",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = TextSecondary
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            metrics.wordUpgrades.forEach { upgrade ->
+                                Text(
+                                    text = "• ${upgrade.original}  →  ${upgrade.better}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextPrimary,
+                                    modifier = Modifier.padding(vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(14.dp))
+            }
+            
             // Feature 19: re-drill result banner — deltas vs the parent attempt.
             if (redrillBaseline != null && redrillAttempt > 0) {
                 RedrillResultBanner(
