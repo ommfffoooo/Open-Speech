@@ -13,6 +13,21 @@ jobs:
       - run: sed -i '/signingConfig = signingConfigs.getByName("debugConfig")/d' app/build.gradle.kts
       - run: grep -rl "gemini-2.5-flash" app/src | xargs sed -i 's/gemini-2\.5-flash/gemini-3.5-flash-lite/g'
       - run: grep -rlE "Color\(0xFFFEF2F2\)|Color\(0xFFFEF3C7\)" app/src --exclude=Color.kt | xargs -r sed -i 's/Color(0xFFFEF2F2)/com.example.ui.theme.WarningRedSurface/g; s/Color(0xFFFEF3C7)/com.example.ui.theme.WarningAmberSurface/g'
+      - name: Apply custom app icon
+        run: |
+          command -v convert >/dev/null || sudo apt-get install -y imagemagick
+          if [ -f icon.jpg ]; then
+            for entry in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
+              name="${entry%%:*}"
+              size="${entry##*:}"
+              dir="app/src/main/res/mipmap-$name"
+              mkdir -p "$dir"
+              rm -f "$dir"/ic_launcher*.webp "$dir"/ic_launcher*.png
+              convert icon.jpg -resize "${size}x${size}^" -gravity center -extent "${size}x${size}" "$dir/ic_launcher.png"
+              cp "$dir/ic_launcher.png" "$dir/ic_launcher_round.png"
+            done
+            rm -f app/src/main/res/mipmap-anydpi*/ic_launcher*.xml
+          fi
       - run: chmod +x gradlew && ./gradlew assembleDebug --no-daemon -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g"
       - uses: actions/upload-artifact@v4
         with:
