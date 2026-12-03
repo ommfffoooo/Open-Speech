@@ -11,7 +11,6 @@ jobs:
           java-version: 17
       - run: echo "GEMINI_API_KEY=${{ secrets.GEMINI_API_KEY }}" > .env
       - run: sed -i '/signingConfig = signingConfigs.getByName("debugConfig")/d' app/build.gradle.kts
-      - run: grep -rl "gemini-2.5-flash" app/src | xargs sed -i 's/gemini-2\.5-flash/gemini-3.5-flash-lite/g'
       - run: grep -rlE "Color\(0xFFFEF2F2\)|Color\(0xFFFEF3C7\)" app/src --exclude=Color.kt | xargs -r sed -i 's/Color(0xFFFEF2F2)/com.example.ui.theme.WarningRedSurface/g; s/Color(0xFFFEF3C7)/com.example.ui.theme.WarningAmberSurface/g'
       - name: Apply custom app icon
         run: |

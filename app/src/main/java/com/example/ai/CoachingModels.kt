@@ -55,9 +55,9 @@ enum class TopicBucket(val label: String) {
 
 /**
  * User-selectable Gemini model mode.
- * All three concrete models support native audio input on the Gemini API Free Tier.
- * - AUTO adjusts the model by task complexity and auto-steps down on HTTP 429 rate limits.
- * - Manual options pin a specific model first (with optional fallback handled in the service).
+ * Both concrete models support native audio input on the Gemini API Free Tier.
+ * - AUTO adapts by task difficulty and falls back between the two models on HTTP 429.
+ * - Manual options pin the chosen model first with the other as fallback.
  */
 enum class GeminiModelMode(
     val modelId: String,
@@ -77,12 +77,7 @@ enum class GeminiModelMode(
     FLASH_3_8(
         modelId = "gemini-3.8-flash",
         shortLabel = "3.8 Flash",
-        description = "Balanced audio & speed"
-    ),
-    FLASH_LITE_3_5(
-        modelId = "gemini-3.5-flash-lite",
-        shortLabel = "3.5 Lite",
-        description = "Fastest • max free quota"
+        description = "Faster • balanced audio"
     );
 
     companion object {
@@ -101,36 +96,24 @@ object ModelRouter {
     ): List<String> {
         return when (mode) {
             GeminiModelMode.AUTO -> when {
-                // Lightweight tasks: protect free quota and keep latency instant.
-                isTextOnlyPromptRefresh || isRedrill -> listOf(
-                    GeminiModelMode.FLASH_LITE_3_5.modelId,
-                    GeminiModelMode.FLASH_3_8.modelId
-                )
-                // Hard analysis / debate prompts (levels 4-5): prefer Hydrogen, step down if 429.
-                difficulty >= 4 -> listOf(
-                    GeminiModelMode.HYDROGEN.modelId,
+                // Lightweight tasks (prompt refresh, 30s re-drills) & levels 1-3: 3.8 Flash first.
+                isTextOnlyPromptRefresh || isRedrill || difficulty < 4 -> listOf(
                     GeminiModelMode.FLASH_3_8.modelId,
-                    GeminiModelMode.FLASH_LITE_3_5.modelId
-                )
-                // Standard sessions (levels 1-3): start on 3.8 Flash, step down to Lite on 429.
-                else -> listOf(
-                    GeminiModelMode.FLASH_3_8.modelId,
-                    GeminiModelMode.FLASH_LITE_3_5.modelId,
                     GeminiModelMode.HYDROGEN.modelId
+                )
+                // Hard analysis / debate prompts (levels 4-5): Hydrogen first, fall back to 3.8 Flash on 429.
+                else -> listOf(
+                    GeminiModelMode.HYDROGEN.modelId,
+                    GeminiModelMode.FLASH_3_8.modelId
                 )
             }
             GeminiModelMode.HYDROGEN -> listOf(
                 GeminiModelMode.HYDROGEN.modelId,
-                GeminiModelMode.FLASH_3_8.modelId,
-                GeminiModelMode.FLASH_LITE_3_5.modelId
+                GeminiModelMode.FLASH_3_8.modelId
             )
             GeminiModelMode.FLASH_3_8 -> listOf(
                 GeminiModelMode.FLASH_3_8.modelId,
-                GeminiModelMode.FLASH_LITE_3_5.modelId
-            )
-            GeminiModelMode.FLASH_LITE_3_5 -> listOf(
-                GeminiModelMode.FLASH_LITE_3_5.modelId,
-                GeminiModelMode.FLASH_3_8.modelId
+                GeminiModelMode.HYDROGEN.modelId
             )
         }
     }

@@ -33,6 +33,83 @@ data class SentenceCorrection(
     val rule: String
 )
 
+/** Layer 1 of the "How to improve" card: direct side-by-side phrasing upgrade. */
+data class DirectFix(
+    val youSaid: String,
+    val sayInstead: String
+)
+
+/** Layer 2 of the "How to improve" card: two-tier rewrites of the learner's real answer. */
+data class BetterVersions(
+    val natural: String = "",
+    val polished: String = ""
+)
+
+/** Structure adherence check against the active speaking framework (STAR/PREP/PPF/SPS). */
+data class FrameworkCheck(
+    val framework: String = "PREP",
+    val coveredSteps: List<String> = emptyList(),
+    val missedSteps: List<String> = emptyList()
+)
+
+/** Four high-impact delivery metrics beyond raw WPM/filler counts. */
+data class ExtraSpeechMetrics(
+    val answerFirstDirect: Boolean = true,
+    val answerFirstNote: String = "",
+    val signpostingUsed: Boolean = true,
+    val signpostingNote: String = "",
+    val fillerToPauseNote: String = "",
+    val concisenessFlag: Boolean = false,
+    val concisenessNote: String = ""
+)
+
+/** Single primary weakness spotlighted right after a live speech, mapped 1-to-1 to a drill. */
+enum class FocusIssueType(val code: String, val defaultDrillTitle: String) {
+    FILLERS("fillers", "Silent Pause Drill"),
+    VOCAB_PHRASING("vocab_phrasing", "Shadowing + 1-Word Carryover"),
+    FRAMEWORK("framework", "Template Anchoring"),
+    PACE("pace", "Chunking"),
+    GRAMMAR("grammar", "The One-Metric Rule"),
+    NONE("none", "Keep Building Momentum");
+
+    fun defaultDrillAction(framework: SpeakingFramework = SpeakingFramework.PREP): String = when (this) {
+        FILLERS -> "Tap Practice Again and focus ONLY on closing your mouth for 1 full second whenever you think. Ignore grammar on that run."
+        VOCAB_PHRASING -> "Read the Natural Better Version aloud 2 times to build rhythm, then re-answer from memory. Pick only 1 bracketed word and force yourself to use it in the next prompt."
+        FRAMEWORK -> "Before recording the retry, say only the bridge phrases out loud (${framework.anchorPhrases.joinToString(" ")}), then fill in your answer."
+        PACE -> "Pause deliberately after every complete idea rather than trying to slow down every individual word. Aim for 130–150 words per minute."
+        GRAMMAR -> "Never try to fix 4 mistakes at once. Pick the single top fix from \"What you should have said\" and make that your only target for the next 3 sessions."
+        NONE -> "Solid all-around run. Retry once to lock in the rhythm or move on to the next prompt."
+    }
+
+    companion object {
+        fun fromCode(raw: String?): FocusIssueType =
+            entries.firstOrNull { it.code.equals(raw?.trim(), ignoreCase = true) } ?: NONE
+    }
+}
+
+/** Performance-triggered post-speech spotlight: confirms strengths and isolates #1 weakness + drill. */
+data class SpotlightFeedback(
+    val whatHeldUp: String = "",
+    val primaryIssue: FocusIssueType = FocusIssueType.NONE,
+    val issueHeadline: String = "",
+    val issueEvidence: String = "",
+    val matchedDrillTitle: String = "",
+    val matchedDrillAction: String = "",
+    val nextGoal: String = ""
+)
+
+/** Context passed into [GeminiPronunciationService.analyzeSpeech] for single-call adaptive coaching. */
+data class AdaptiveAnalysisContext(
+    val activeFramework: SpeakingFramework = SpeakingFramework.PREP,
+    val currentDifficulty: Int = 2,
+    val strongStreak: Int = 0,
+    val recentSessionsSummary: String = "",
+    val recentPromptTexts: List<String> = emptyList(),
+    val nextFramework: SpeakingFramework = SpeakingFramework.STAR,
+    val nextTopicBucket: TopicBucket = TopicBucket.WORKPLACE,
+    val isRedrill: Boolean = false
+)
+
 data class PronunciationAccentFeedback(
     val transcription: String,
     val pronunciationScore: Int,
@@ -51,7 +128,15 @@ data class PronunciationAccentFeedback(
     val cefrJustification: String = "",
     val sentenceCorrections: List<SentenceCorrection> = emptyList(),
     val improvedVersion: String = "",
-    val wordUpgrades: List<WordUpgrade> = emptyList()
+    val wordUpgrades: List<WordUpgrade> = emptyList(),
+    val fillerBreakdown: String = "",
+    val directFixes: List<DirectFix> = emptyList(),
+    val betterVersions: BetterVersions = BetterVersions(),
+    val frameworkCheck: FrameworkCheck = FrameworkCheck(),
+    val extraMetrics: ExtraSpeechMetrics = ExtraSpeechMetrics(),
+    val spotlight: SpotlightFeedback = SpotlightFeedback(),
+    val nextQuestion: AdaptivePrompt? = null,
+    val modelUsed: String = ""
 )
 
 data class WordUpgrade(val original: String, val better: String)
@@ -61,7 +146,7 @@ class AnalysisException(message: String) : Exception(message)
 
 /**
  * Service that connects to Google Gemini AI to analyze recorded speech audio
- * and provide structured, real-time feedback on pronunciation, phonemes, and accent.
+ * and return structured post-speech coaching + the next adaptive prompt in one call.
  */
 class GeminiPronunciationService {
 
@@ -74,7 +159,8 @@ class GeminiPronunciationService {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     /**
-     * Sends the recorded audio file to Gemini AI for deep pronunciation & accent analysis.
+     * Sends the recorded audio file to Gemini AI for deep pronunciation, fluency,
+     * spotlight coaching, and next-question generation in a single structured JSON call.
      *
      * Returns a deterministic demo result only when no API key is configured (F3).
      * With a key configured, failures throw [AnalysisException] so the UI can show
@@ -83,160 +169,160 @@ class GeminiPronunciationService {
     suspend fun analyzeSpeech(
         audioFile: File?,
         referencePrompt: String,
-        elapsedSeconds: Int
+        elapsedSeconds: Int,
+        modelMode: GeminiModelMode = GeminiModelMode.AUTO,
+        adaptiveContext: AdaptiveAnalysisContext = AdaptiveAnalysisContext()
     ): PronunciationAccentFeedback = withContext(Dispatchers.IO) {
-        val apiKey = BuildConfig.GEMINI_API_KEY
-
-        // If no API key is provided or it's the template placeholder, provide deterministic demo feedback
         if (!isApiKeyConfigured()) {
             Log.d("GeminiAI", "Using demo analysis: GEMINI_API_KEY is placeholder or empty")
             return@withContext generateDiagnosticFallback(referencePrompt, elapsedSeconds)
         }
 
-        try {
-            val audioBytes = if (audioFile != null && audioFile.exists() && audioFile.length() > 0) {
-                audioFile.readBytes()
-            } else {
-                null
-            }
+        val audioBytes = if (audioFile != null && audioFile.exists() && audioFile.length() > 0) {
+            audioFile.readBytes()
+        } else {
+            null
+        }
+        val base64Audio = if (audioBytes != null && audioBytes.isNotEmpty()) {
+            Base64.encodeToString(audioBytes, Base64.NO_WRAP)
+        } else {
+            null
+        }
 
-            val base64Audio = if (audioBytes != null && audioBytes.isNotEmpty()) {
-                Base64.encodeToString(audioBytes, Base64.NO_WRAP)
-            } else {
-                null
-            }
-
-            val systemPrompt = """
-                You are an expert American & International English pronunciation and accent coach.
-                Analyze the user's speech audio input for this practice drill prompt: "$referencePrompt".
-                Provide clear, supportive, and highly actionable diagnostic feedback.
-
-                For "sentenceCorrections", pick the 2-4 most important spoken grammar or word-choice
-                errors actually present in the transcription. Each "ownSentence" must be an exact
-                sentence the learner said; "correctedSentence" is the minimal correction of that
-                sentence; "rule" is a one-line grammar/usage rule (max 15 words). If the speech has
-                no clear errors, return an empty array.
-
-                For "improvedVersion", rewrite what the learner actually said as a corrected,
-                natural, well-organised answer to the practice prompt. Keep their ideas, meaning
-                and first-person voice, fix grammar, smooth the phrasing, and use richer natural
-                vocabulary where it helps. Keep it about the same length as their answer.
-                For "wordUpgrades", list up to 4 words or phrases the learner really used, each
-                with a stronger alternative.
-                
-                You must return your output strictly in JSON with the following structure:
-                {
-                  "transcription": "The spoken words transcribed from the audio",
-                  "pronunciationScore": 88, // integer 0-100 evaluating phonetic articulation
-                  "accentClarityScore": 84, // integer 0-100 evaluating accent intelligibility and intonation
-                  "detectedAccentProfile": "Brief description of detected accent traits or cadence (e.g. 'General American tone with slight non-native vowel elongation')",
-                  "pronunciationFeedback": "2-3 sentences on phoneme articulation, syllable stress, and consonant endings",
-                  "accentFeedback": "2-3 sentences on pitch variation, speech rhythm, and intonation curve",
-                  "phoneticTips": [
-                    {
-                      "word": "consequently",
-                      "phonetic": "/ˈkɒn.sɪ.kwənt.li/",
-                      "issue": "Primary stress placed on 2nd syllable",
-                      "tip": "Emphasize the first syllable 'CON-', keeping '-se-quent-ly' light."
-                    },
-                    {
-                      "word": "bottleneck",
-                      "phonetic": "/ˈbɒt.əl.nek/",
-                      "issue": "Glottal stop softened on 'tt'",
-                      "tip": "Articulate a crisp flap 't' for standard American clarity."
-                    }
-                  ],
-                  "wpm": 134, // estimated words per minute
-                  "pauses": 2, // count of pauses > 1s
-                  "fillers": 1, // count of filler words (um, uh, like)
-                  "accuracy": 95, // grammatical accuracy percentage
-                  "cefr": "B2 Upper Intermediate", // one of: A2 Elementary, B1 Intermediate, B2 Upper Intermediate, C1 Advanced
-                  "cefrJustification": "One sentence justifying the CEFR level from score, accuracy, and pacing",
-                  "sentenceCorrections": [
-                    {
-                      "ownSentence": "I have been working here since three years.",
-                      "correctedSentence": "I have been working here for three years.",
-                      "rule": "Use 'for' (not 'since') with a length of time."
-                    }
-                  ],
-                  "improvedVersion": "The polished model answer described above",
-                  "wordUpgrades": [
-                    { "original": "very good", "better": "excellent" }
-                  ],
-                                    
-                  "recommendations": [
-                    "Practice linking vowel-to-vowel transitions smoothly.",
-                    "Slow down slightly on polysyllabic terminology for crisper articulation."
-                  ]
-                }
-            """.trimIndent()
-
-            val partsArray = JSONArray()
-
-            val promptPart = JSONObject().put("text", systemPrompt)
-            partsArray.put(promptPart)
-
-            if (base64Audio != null) {
-                val audioPart = JSONObject().put(
+        val systemPrompt = buildAnalysisPrompt(referencePrompt, elapsedSeconds, adaptiveContext)
+        val partsArray = JSONArray().put(JSONObject().put("text", systemPrompt))
+        if (base64Audio != null) {
+            partsArray.put(
+                JSONObject().put(
                     "inlineData",
                     JSONObject()
                         .put("mimeType", "audio/mp4")
                         .put("data", base64Audio)
                 )
-                partsArray.put(audioPart)
+            )
+        }
+
+        val generationConfig = JSONObject()
+            .put("responseMimeType", "application/json")
+            .put("responseSchema", buildAnalysisResponseSchema())
+            .put("temperature", 0.4)
+            .put("maxOutputTokens", 4096)
+
+        val rootRequest = JSONObject()
+            .put("contents", JSONArray().put(JSONObject().put("parts", partsArray)))
+            .put("generationConfig", generationConfig)
+
+        val modelChain = ModelRouter.resolveModelChain(
+            mode = modelMode,
+            difficulty = adaptiveContext.currentDifficulty,
+            isRedrill = adaptiveContext.isRedrill,
+            isTextOnlyPromptRefresh = false
+        )
+
+        val (text, modelUsed) = executeWithModelFallback(
+            requestJson = rootRequest.toString(),
+            modelChain = modelChain,
+            client = okHttpClient
+        )
+
+        parseFeedbackJson(
+            jsonString = text,
+            elapsedSeconds = elapsedSeconds,
+            isRealAi = true,
+            modelUsed = modelUsed,
+            activeFramework = adaptiveContext.activeFramework
+        )
+    }
+
+    /**
+     * Generates a fresh AI speaking question when the user taps "New prompt" on the Dashboard.
+     * Uses a lightweight model chain and returns null on offline/timeout so the caller falls
+     * back seamlessly to the 54-question [PromptLibrary].
+     */
+    suspend fun generateNextQuestion(
+        adaptiveContext: AdaptiveAnalysisContext,
+        modelMode: GeminiModelMode = GeminiModelMode.AUTO
+    ): AdaptivePrompt? = withContext(Dispatchers.IO) {
+        if (!isApiKeyConfigured()) return@withContext null
+        try {
+            val recentQuestionsBlock = if (adaptiveContext.recentPromptTexts.isEmpty()) {
+                "None yet."
+            } else {
+                adaptiveContext.recentPromptTexts.take(15).joinToString("\n") { "- $it" }
+            }
+            val recentStatsBlock = adaptiveContext.recentSessionsSummary.ifBlank {
+                "No prior sessions yet."
             }
 
-            val contentsArray = JSONArray().put(JSONObject().put("parts", partsArray))
+            val instruction = """
+                You are an English speaking coach writing ONE fresh speaking prompt.
 
-            val generationConfig = JSONObject()
-                .put("responseMimeType", "application/json")
-                .put("temperature", 0.4)
+                Target framework: ${adaptiveContext.nextFramework.code} (${adaptiveContext.nextFramework.fullName})
+                Target difficulty: ${adaptiveContext.currentDifficulty} out of 5 (${AdaptiveEngine.difficultyDescription(adaptiveContext.currentDifficulty)})
+                Target topic bucket: ${adaptiveContext.nextTopicBucket.label}
 
-            val rootRequest = JSONObject()
-                .put("contents", contentsArray)
-                .put("generationConfig", generationConfig)
+                Difficulty guide:
+                1 = easy personal facts
+                2 = describing a routine or an event
+                3 = opinions with reasons
+                4 = analysis and trade-offs
+                5 = debates and hypotheticals
 
-            // Using gemini-2.5-flash which has multimodal audio support
-            val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey"
-            val requestBody = rootRequest.toString().toRequestBody(jsonMediaType)
+                Learner's last 4-5 sessions:
+                $recentStatsBlock
 
-            val request = Request.Builder()
-                .url(url)
-                .post(requestBody)
+                Recent questions already asked (DO NOT repeat these topics or angles):
+                $recentQuestionsBlock
+
+                Write ONE specific, engaging, non-generic speaking prompt suited to the target framework, difficulty, and topic bucket.
+                For "whyYouGotThis", write one short, concrete sentence linking to the learner's recent performance (e.g., "Fillers were high, so here's a familiar story question").
+            """.trimIndent()
+
+            val body = JSONObject()
+                .put(
+                    "contents",
+                    JSONArray().put(
+                        JSONObject().put(
+                            "parts",
+                            JSONArray().put(JSONObject().put("text", instruction))
+                        )
+                    )
+                )
+                .put(
+                    "generationConfig",
+                    JSONObject()
+                        .put("responseMimeType", "application/json")
+                        .put("responseSchema", buildNextQuestionSchema())
+                        .put("temperature", 0.7)
+                        .put("maxOutputTokens", 512)
+                )
+
+            val modelChain = ModelRouter.resolveModelChain(
+                mode = modelMode,
+                difficulty = adaptiveContext.currentDifficulty,
+                isRedrill = false,
+                isTextOnlyPromptRefresh = true
+            )
+            val fastClient = okHttpClient.newBuilder()
+                .callTimeout(18, TimeUnit.SECONDS)
                 .build()
 
-            val response = okHttpClient.newCall(request).execute()
-            if (!response.isSuccessful) {
-                Log.e("GeminiAI", "API response error ${response.code}: ${response.message}")
-                throw AnalysisException("Gemini request failed (HTTP ${response.code}). Check your connection and retry.")
-            }
+            val (text, _) = executeWithModelFallback(
+                requestJson = body.toString(),
+                modelChain = modelChain,
+                client = fastClient
+            )
 
-            val responseString = response.body?.string() ?: ""
-            if (responseString.isBlank()) {
-                throw AnalysisException("Empty response from Gemini. Retry the analysis.")
-            }
-            val jsonResponse = JSONObject(responseString)
-            val candidates = jsonResponse.optJSONArray("candidates")
-            val firstCandidate = candidates?.optJSONObject(0)
-            val content = firstCandidate?.optJSONObject("content")
-            val parts = content?.optJSONArray("parts")
-            val text = parts?.optJSONObject(0)?.optString("text") ?: ""
-
-            if (text.isNotBlank()) {
-                parseFeedbackJson(text, elapsedSeconds, true)
-            } else {
-                throw AnalysisException("Gemini returned no feedback text. Retry the analysis.")
-            }
-        } catch (e: AnalysisException) {
-            throw e
+            val clean = stripCodeFences(text)
+            parseNextQuestionObject(JSONObject(clean), adaptiveContext.nextTopicBucket)
         } catch (e: Exception) {
-            Log.e("GeminiAI", "Error invoking Gemini pronunciation analysis", e)
-            throw AnalysisException("Could not reach Gemini (${e.message}). Check your connection and retry.")
+            Log.w("GeminiAI", "AI next-question refresh failed, using library fallback: ${e.message}")
+            null
         }
     }
+
     /**
-     * Asks Gemini to pick the best next prompt from [candidates] based on the
-     * learner's recent results. Returns the chosen id, or null on any failure.
+     * Kept for backward compatibility until Step 4 removes its call site in MainActivity.kt.
      */
     suspend fun pickNextPrompt(
         candidates: List<PracticePrompt>,
@@ -244,74 +330,375 @@ class GeminiPronunciationService {
     ): String? = withContext(Dispatchers.IO) {
         if (!isApiKeyConfigured() || candidates.isEmpty()) return@withContext null
         try {
-            val list = candidates.joinToString("\n") { "${it.id}: ${it.text}" }
+            val list = candidates.joinToString("\n") { "${it.id}:${it.text}" }
             val instruction = """
                 You are an English speaking coach choosing the next practice topic.
                 The learner's most recent sessions (newest first):
                 $recentSummary
 
                 Choose ONE topic from the list below that best targets the learner's weaknesses.
-                Many fillers or pauses: pick a familiar personal topic to build fluency.
-                Low grammar accuracy: pick a topic that invites clear, structured sentences.
-                Strong scores: pick a harder opinion or abstract topic. Prefer variety.
                 Topics:
                 $list
 
                 Reply strictly as JSON: {"id": "<one id from the list>"}
             """.trimIndent()
-            val parts = JSONArray().put(JSONObject().put("text", instruction))
             val body = JSONObject()
-                .put("contents", JSONArray().put(JSONObject().put("parts", parts)))
+                .put(
+                    "contents",
+                    JSONArray().put(
+                        JSONObject().put("parts", JSONArray().put(JSONObject().put("text", instruction)))
+                    )
+                )
                 .put(
                     "generationConfig",
                     JSONObject()
                         .put("responseMimeType", "application/json")
                         .put("temperature", 0.7)
                 )
-            val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${BuildConfig.GEMINI_API_KEY}"
-            val request = Request.Builder()
-                .url(url)
-                .post(body.toString().toRequestBody(jsonMediaType))
-                .build()
-            val client = okHttpClient.newBuilder().callTimeout(20, TimeUnit.SECONDS).build()
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@withContext null
-                val raw = response.body?.string() ?: return@withContext null
-                val text = JSONObject(raw)
-                    .optJSONArray("candidates")?.optJSONObject(0)
-                    ?.optJSONObject("content")?.optJSONArray("parts")
-                    ?.optJSONObject(0)?.optString("text") ?: return@withContext null
-                val clean = text.trim()
-                    .removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
-                val id = JSONObject(clean).optString("id", "")
-                if (candidates.any { it.id == id }) id else null
-            }
+            val client = okHttpClient.newBuilder().callTimeout(18, TimeUnit.SECONDS).build()
+            val (text, _) = executeWithModelFallback(
+                requestJson = body.toString(),
+                modelChain = ModelRouter.resolveModelChain(
+                    mode = GeminiModelMode.AUTO,
+                    difficulty = 2,
+                    isTextOnlyPromptRefresh = true
+                ),
+                client = client
+            )
+            val id = JSONObject(stripCodeFences(text)).optString("id", "")
+            if (candidates.any { it.id == id }) id else null
         } catch (e: Exception) {
             Log.e("GeminiAI", "Prompt suggestion failed", e)
             null
         }
     }
-    
+
     fun isApiKeyConfigured(): Boolean {
         val apiKey = BuildConfig.GEMINI_API_KEY
         return apiKey.isNotBlank() && apiKey != "MY_GEMINI_API_KEY"
+    }
+
+    /**
+     * Tries each model in [modelChain] in order. Automatically falls through to the next
+     * model on rate limits (429), model unavailability (404), or server hiccups (5xx).
+     */
+    private fun executeWithModelFallback(
+        requestJson: String,
+        modelChain: List<String>,
+        client: OkHttpClient
+    ): Pair<String, String> {
+        val apiKey = BuildConfig.GEMINI_API_KEY
+        var lastError: AnalysisException? = null
+
+        for ((index, modelId) in modelChain.withIndex()) {
+            val isLast = index == modelChain.lastIndex
+            val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=$apiKey"
+            val request = Request.Builder()
+                .url(url)
+                .post(requestJson.toRequestBody(jsonMediaType))
+                .build()
+
+            try {
+                client.newCall(request).execute().use { response ->
+                    val responseString = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        val code = response.code
+                        Log.w("GeminiAI", "Model $modelId returned HTTP $code:${response.message}")
+                        val retryable = code == 429 || code == 404 || code in 500..599
+                        lastError = AnalysisException(
+                            if (code == 429) {
+                                "Gemini free-tier rate limit reached (HTTP 429). Wait a few seconds and retry."
+                            } else {
+                                "Gemini request failed on $modelId (HTTP$code). Check your connection and retry."
+                            }
+                        )
+                        if (retryable && !isLast) {
+                            return@use
+                        }
+                        throw lastError!!
+                    }
+
+                    if (responseString.isBlank()) {
+                        lastError = AnalysisException("Empty response from Gemini ($modelId). Retry the analysis.")
+                        if (!isLast) return@use
+                        throw lastError!!
+                    }
+
+                    val jsonResponse = JSONObject(responseString)
+                    val text = jsonResponse
+                        .optJSONArray("candidates")?.optJSONObject(0)
+                        ?.optJSONObject("content")?.optJSONArray("parts")
+                        ?.optJSONObject(0)?.optString("text")
+                        .orEmpty()
+
+                    if (text.isNotBlank()) {
+                        return text to modelId
+                    }
+
+                    lastError = AnalysisException("Gemini ($modelId) returned no feedback text. Retry the analysis.")
+                    if (!isLast) return@use
+                    throw lastError!!
+                }
+            } catch (e: AnalysisException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("GeminiAI", "Error invoking $modelId", e)
+                lastError = AnalysisException("Could not reach Gemini (${e.message}). Check your connection and retry.")
+                if (isLast) throw lastError!!
+            }
+        }
+
+        throw lastError ?: AnalysisException("Could not complete Gemini analysis. Please retry.")
+    }
+
+    private fun buildAnalysisPrompt(
+        referencePrompt: String,
+        elapsedSeconds: Int,
+        ctx: AdaptiveAnalysisContext
+    ): String {
+        val recentQuestionsBlock = if (ctx.recentPromptTexts.isEmpty()) {
+            "None yet."
+        } else {
+            ctx.recentPromptTexts.take(15).joinToString("\n") { "- $it" }
+        }
+        val recentStatsBlock = ctx.recentSessionsSummary.ifBlank {
+            "This is the learner's first scored session."
+        }
+
+        return """
+            You are an expert English speaking, fluency, and pronunciation coach.
+            Listen carefully to the user's live audio recording ($elapsedSeconds seconds) answering this prompt:
+            "$referencePrompt"
+
+            Active framework expected for this answer: ${ctx.activeFramework.code} (${ctx.activeFramework.fullName}).
+            Framework steps: ${ctx.activeFramework.steps.joinToString(" -> ")}.
+            Current difficulty level: ${ctx.currentDifficulty}/5 (${AdaptiveEngine.difficultyDescription(ctx.currentDifficulty)}).
+            Consecutive strong sessions so far: ${ctx.strongStreak}/3.
+
+            CRITICAL AUDIO LISTENING RULES:
+            - Transcribe faithfully from the actual audio, INCLUDING real spoken fillers like "um", "uh", "like", "actually", "basically", "you know".
+            - Count every real spoken filler in "fillers" and list the exact breakdown in "fillerBreakdown" (e.g. "\"um\" 4x, \"like\" 3x, \"actually\" 2x"; use "None detected" if 0).
+            - Count silent pauses > 1 second in "pauses" and note whether pauses occur cleanly between ideas or awkwardly mid-phrase.
+
+            FEEDBACK CARD RULES (3 DISTINCT LAYERS — NEVER MERGE INTO A WALL OF TEXT):
+            1. "directFixes" ("What you should have said"):
+               Pick 2-3 awkward, wordy, or grammatically broken sentences actually spoken by the learner.
+               Give side-by-side upgrades ("youSaid" -> "sayInstead"). If "sayInstead" introduces an advanced or uncommon word, put its simple English meaning in brackets right beside it.
+               Example:
+               youSaid: "I was doing many tasks together so it became very hard to finish on time."
+               sayInstead: "I was juggling (handling several things at once) multiple deadlines, which delayed delivery."
+
+            2. "betterVersions" (Two Full Rewrites of the learner's ACTUAL story/opinion, filling any missed ${ctx.activeFramework.code} steps):
+               - "natural": Clean, simple everyday English the learner can realistically speak right now without sounding scripted.
+               - "polished": Higher-impact phrasing suited for interviews, IELTS, or formal discussions.
+               SIMPLE-ENGLISH BRACKET RULE (strict):
+               In EACH rewrite, put a short (simple meaning) in brackets right beside ONLY 2 to 4 genuinely advanced or uncommon words. NEVER define basic everyday words.
+               Example (PREP):
+               "Remote work boosts output because it cuts out daily commute fatigue (extreme tiredness). For instance, saving two hours a day lets me tackle (deal with) complex tasks while my energy is high. That is why a flexible schedule is more sustainable (able to continue long-term) than a rigid office mandate (official rule)."
+
+            3. "sentenceCorrections" (for the 30s "Fix & re-say" minimal diff drill):
+               Pick 2-4 exact spoken grammar errors with minimal clean corrections (NO bracketed definitions here) and a 1-line rule (max 15 words). Empty array if none.
+
+            4. "frameworkCheck" & "extraMetrics":
+               - "frameworkCheck": list which steps of ${ctx.activeFramework.code} were covered vs missed.
+               - "answerFirstDirect" & "answerFirstNote": Did the opening sentence directly answer the prompt, or was there a warm-up ramble (> ~15 seconds)?
+               - "signpostingUsed" & "signpostingNote": Did they use clear bridge phrases between steps (e.g., "The turning point was...", "For example...", "The takeaway here is...")?
+               - "fillerToPauseNote": Evaluate filler-to-pause ratio (clean silent pauses between sentences vs fillers or mid-phrase stalls).
+               - "concisenessFlag" & "concisenessNote": Set concisenessFlag=true if they repeated the same idea in different words just to fill time; explain briefly.
+
+            5. "spotlight" (LIVE PERFORMANCE-TRIGGERED COACHING):
+               - "whatHeldUp": 1-2 encouraging sentences confirming what held up well in THIS live speech (e.g., pace, structure, grammar).
+               - "primaryIssue": Pick ONLY the SINGLE biggest weakness from THIS live run from: "fillers", "vocab_phrasing", "framework", "pace", "grammar", "none".
+                 (For example, if everything else was good except saying "um", "like", and "actually", set primaryIssue="fillers".)
+               - "issueHeadline": Short punchy title of that #1 flaw.
+               - "issueEvidence": Concrete quote/counts from this speech proving why (e.g., "You used \"um\" 4x, \"like\" 3x, and \"actually\" 2x.").
+               - "matchedDrillTitle" & "matchedDrillAction": Match strictly to primaryIssue:
+                 * fillers -> "Silent Pause Drill": Tap Practice Again and focus only on closing your mouth for 1 full second whenever you think. Ignore grammar on that run.
+                 * vocab_phrasing -> "Shadowing + 1-Word Carryover": Read the Natural Better Version aloud 2 times to build rhythm, then re-answer from memory. Pick only 1 bracketed word and force yourself to use it in the next prompt.
+                 * framework -> "Template Anchoring": Before recording the retry, say only the bridge phrases out loud (e.g., "${ctx.activeFramework.anchorPhrases.joinToString(" ")}"), then fill in your answer.
+                 * pace -> "Chunking": Pause deliberately after every complete idea rather than trying to slow down every individual word. Aim for 130-150 WPM.
+                 * grammar -> "The One-Metric Rule": Never try to fix 4 mistakes at once. Pick the single top fix from "What you should have said" and make that your only target for the next 3 sessions.
+                 * none -> "Keep Building Momentum": Solid run — try raising complexity on the next prompt.
+               - "nextGoal": One crisp sentence stating the single goal for the next attempt.
+
+            6. "nextQuestion" (PRE-GENERATE THE NEXT ADAPTIVE QUESTION IN THIS SAME RESPONSE):
+               - Recent 4-5 sessions:
+                 $recentStatsBlock
+               - Required next framework: ${ctx.nextFramework.code} (${ctx.nextFramework.fullName})
+               - Required next topic bucket: ${ctx.nextTopicBucket.label}
+               - Difficulty adjustment rule:
+                 * Strong session (score>=82, accuracy>=88, fillers<=2, 0 missed steps): if strongStreak+1 >= 3, increase difficulty by +1 (max 5); else keep ${ctx.currentDifficulty}.
+                 * Rough session (score<68 or accuracy<78 or fillers>=6 or >=2 missed steps): decrease difficulty by -1 (min 1).
+                 * Otherwise keep ${ctx.currentDifficulty}.
+               - Difficulty guide: 1=easy personal facts, 2=describing a routine or an event, 3=opinions with reasons, 4=analysis and trade-offs, 5=debates and hypotheticals.
+               - Recent 10-15 questions already asked (DO NOT repeat these topics):
+                 $recentQuestionsBlock
+               - Write a specific, non-generic question and a one-line "whyYouGotThis" linking to this run (e.g., "Fillers were high, so here's a familiar story question").
+
+            Return ONLY valid JSON matching the enforced schema.
+        """.trimIndent()
+    }
+
+    private fun buildAnalysisResponseSchema(): JSONObject {
+        fun str(desc: String? = null) = JSONObject().put("type", "STRING").apply {
+            if (desc != null) put("description", desc)
+        }
+        fun intType() = JSONObject().put("type", "INTEGER")
+        fun boolType() = JSONObject().put("type", "BOOLEAN")
+        fun strEnum(values: List<String>) = JSONObject()
+            .put("type", "STRING")
+            .put("enum", JSONArray(values))
+        fun strArray() = JSONObject().put("type", "ARRAY").put("items", str())
+        fun obj(props: Map<String, JSONObject>, required: List<String> = props.keys.toList()): JSONObject {
+            val propsJson = JSONObject()
+            props.forEach { (k, v) -> propsJson.put(k, v) }
+            return JSONObject()
+                .put("type", "OBJECT")
+                .put("properties", propsJson)
+                .put("required", JSONArray(required))
+        }
+
+        val phoneticTipObj = obj(
+            mapOf(
+                "word" to str(),
+                "phonetic" to str(),
+                "issue" to str(),
+                "tip" to str()
+            )
+        )
+        val sentenceCorrectionObj = obj(
+            mapOf(
+                "ownSentence" to str(),
+                "correctedSentence" to str(),
+                "rule" to str()
+            )
+        )
+        val directFixObj = obj(
+            mapOf(
+                "youSaid" to str(),
+                "sayInstead" to str()
+            )
+        )
+        val wordUpgradeObj = obj(
+            mapOf(
+                "original" to str(),
+                "better" to str()
+            )
+        )
+        val betterVersionsObj = obj(
+            mapOf(
+                "natural" to str(),
+                "polished" to str()
+            )
+        )
+        val frameworkCheckObj = obj(
+            mapOf(
+                "framework" to strEnum(SpeakingFramework.entries.map { it.code }),
+                "coveredSteps" to strArray(),
+                "missedSteps" to strArray()
+            )
+        )
+        val extraMetricsObj = obj(
+            mapOf(
+                "answerFirstDirect" to boolType(),
+                "answerFirstNote" to str(),
+                "signpostingUsed" to boolType(),
+                "signpostingNote" to str(),
+                "fillerToPauseNote" to str(),
+                "concisenessFlag" to boolType(),
+                "concisenessNote" to str()
+            )
+        )
+        val spotlightObj = obj(
+            mapOf(
+                "whatHeldUp" to str(),
+                "primaryIssue" to strEnum(FocusIssueType.entries.map { it.code }),
+                "issueHeadline" to str(),
+                "issueEvidence" to str(),
+                "matchedDrillTitle" to str(),
+                "matchedDrillAction" to str(),
+                "nextGoal" to str()
+            )
+        )
+
+        return obj(
+            mapOf(
+                "transcription" to str(),
+                "pronunciationScore" to intType(),
+                "accentClarityScore" to intType(),
+                "detectedAccentProfile" to str(),
+                "pronunciationFeedback" to str(),
+                "accentFeedback" to str(),
+                "phoneticTips" to JSONObject().put("type", "ARRAY").put("items", phoneticTipObj),
+                "wpm" to intType(),
+                "pauses" to intType(),
+                "fillers" to intType(),
+                "fillerBreakdown" to str(),
+                "accuracy" to intType(),
+                "cefr" to strEnum(CefrLevel.entries.map { it.label }),
+                "cefrJustification" to str(),
+                "sentenceCorrections" to JSONObject().put("type", "ARRAY").put("items", sentenceCorrectionObj),
+                "directFixes" to JSONObject().put("type", "ARRAY").put("items", directFixObj),
+                "betterVersions" to betterVersionsObj,
+                "wordUpgrades" to JSONObject().put("type", "ARRAY").put("items", wordUpgradeObj),
+                "frameworkCheck" to frameworkCheckObj,
+                "extraMetrics" to extraMetricsObj,
+                "spotlight" to spotlightObj,
+                "recommendations" to strArray(),
+                "nextQuestion" to buildNextQuestionSchema()
+            )
+        )
+    }
+
+    private fun buildNextQuestionSchema(): JSONObject {
+        val props = JSONObject()
+            .put("text", JSONObject().put("type", "STRING"))
+            .put("framework", JSONObject().put("type", "STRING").put("enum", JSONArray(SpeakingFramework.entries.map { it.code })))
+            .put("difficulty", JSONObject().put("type", "INTEGER"))
+            .put("whyYouGotThis", JSONObject().put("type", "STRING"))
+            .put("topicBucket", JSONObject().put("type", "STRING").put("enum", JSONArray(TopicBucket.entries.map { it.label })))
+
+        return JSONObject()
+            .put("type", "OBJECT")
+            .put("properties", props)
+            .put("required", JSONArray(listOf("text", "framework", "difficulty", "whyYouGotThis", "topicBucket")))
+    }
+
+    private fun stripCodeFences(raw: String): String = raw
+        .trim()
+        .removePrefix("```json")
+        .removePrefix("```")
+        .removeSuffix("```")
+        .trim()
+
+    private fun parseNextQuestionObject(
+        obj: JSONObject?,
+        fallbackBucket: TopicBucket = TopicBucket.EVERYDAY_LIFE
+    ): AdaptivePrompt? {
+        if (obj == null) return null
+        val text = obj.optString("text", "").trim()
+        if (text.isEmpty()) return null
+        return AdaptivePrompt(
+            id = "ai_${System.currentTimeMillis()}",
+            text = text,
+            framework = SpeakingFramework.fromCode(obj.optString("framework")),
+            difficulty = obj.optInt("difficulty", 2).coerceIn(1, 5),
+            whyYouGotThis = obj.optString("whyYouGotThis", "Tailored to your recent speaking session.").trim(),
+            topicBucket = TopicBucket.fromLabel(obj.optString("topicBucket", fallbackBucket.label)),
+            isAiGenerated = true
+        )
     }
 
     @VisibleForTesting
     internal fun parseFeedbackJson(
         jsonString: String,
         elapsedSeconds: Int,
-        isRealAi: Boolean
+        isRealAi: Boolean,
+        modelUsed: String = "",
+        activeFramework: SpeakingFramework = SpeakingFramework.PREP
     ): PronunciationAccentFeedback {
         return try {
-            val cleanJson = jsonString
-                .trim()
-                .removePrefix("```json")
-                .removePrefix("```")
-                .removeSuffix("```")
-                .trim()
-
-            val obj = JSONObject(cleanJson)
+            val obj = JSONObject(stripCodeFences(jsonString))
             val transcription = obj.optString("transcription", "Speech recording analyzed successfully.")
             val pronunciationScore = obj.optInt("pronunciationScore", 88).coerceIn(0, 100)
             val accentClarityScore = obj.optInt("accentClarityScore", 84).coerceIn(0, 100)
@@ -332,17 +719,15 @@ class GeminiPronunciationService {
             val tipsArray = obj.optJSONArray("phoneticTips")
             if (tipsArray != null) {
                 for (i in 0 until tipsArray.length()) {
-                    val tipObj = tipsArray.optJSONObject(i)
-                    if (tipObj != null) {
-                        tipsList.add(
-                            PhoneticTip(
-                                word = tipObj.optString("word", "word"),
-                                phonetic = tipObj.optString("phonetic", "/wɜːrd/"),
-                                issue = tipObj.optString("issue", "Slight vowel shift"),
-                                tip = tipObj.optString("tip", "Open jaw slightly wider on central vowel sound.")
-                            )
+                    val tipObj = tipsArray.optJSONObject(i) ?: continue
+                    tipsList.add(
+                        PhoneticTip(
+                            word = tipObj.optString("word", "word"),
+                            phonetic = tipObj.optString("phonetic", "/wɜːrd/"),
+                            issue = tipObj.optString("issue", "Slight vowel shift"),
+                            tip = tipObj.optString("tip", "Open jaw slightly wider on central vowel sound.")
                         )
-                    }
+                    )
                 }
             }
 
@@ -350,7 +735,8 @@ class GeminiPronunciationService {
             val recArray = obj.optJSONArray("recommendations")
             if (recArray != null) {
                 for (i in 0 until recArray.length()) {
-                    recList.add(recArray.optString(i))
+                    val rec = recArray.optString(i, "").trim()
+                    if (rec.isNotEmpty()) recList.add(rec)
                 }
             }
             if (recList.isEmpty()) {
@@ -361,6 +747,7 @@ class GeminiPronunciationService {
             val wpm = obj.optInt("wpm", 132)
             val pauses = obj.optInt("pauses", 2)
             val fillers = obj.optInt("fillers", 1)
+            val fillerBreakdown = obj.optString("fillerBreakdown", "").trim()
             val accuracy = obj.optInt("accuracy", 94)
             val cefr = obj.optString("cefr", "").ifBlank { null }
             val cefrJustification = obj.optString("cefrJustification", "")
@@ -377,9 +764,8 @@ class GeminiPronunciationService {
                     }
                 }
             }
-            
+
             // Feature 19: sentence corrections for the "Say it again" re-drill loop.
-            // Tolerate older/missing payloads — an empty list simply hides the section.
             val correctionsList = mutableListOf<SentenceCorrection>()
             val correctionsArray = obj.optJSONArray("sentenceCorrections")
             if (correctionsArray != null) {
@@ -399,6 +785,72 @@ class GeminiPronunciationService {
                 }
             }
 
+            // Layer 1: Direct Fixes ("What you should have said")
+            val directFixesList = mutableListOf<DirectFix>()
+            val directFixesArray = obj.optJSONArray("directFixes")
+            if (directFixesArray != null) {
+                for (i in 0 until directFixesArray.length()) {
+                    val df = directFixesArray.optJSONObject(i) ?: continue
+                    val said = df.optString("youSaid", "").trim()
+                    val instead = df.optString("sayInstead", "").trim()
+                    if (said.isNotEmpty() && instead.isNotEmpty()) {
+                        directFixesList.add(DirectFix(youSaid = said, sayInstead = instead))
+                    }
+                }
+            }
+
+            // Layer 2: Better Versions (Natural + Polished)
+            val bvObj = obj.optJSONObject("betterVersions")
+            val legacyImproved = obj.optString("improvedVersion", "").trim()
+            val betterVersions = BetterVersions(
+                natural = bvObj?.optString("natural", "")?.trim().orEmpty().ifBlank { legacyImproved },
+                polished = bvObj?.optString("polished", "")?.trim().orEmpty()
+            )
+
+            // Framework Structure Check
+            val fwObj = obj.optJSONObject("frameworkCheck")
+            val fwCode = fwObj?.optString("framework", activeFramework.code)?.ifBlank { activeFramework.code }
+                ?: activeFramework.code
+            val parsedFramework = SpeakingFramework.fromCode(fwCode)
+            val frameworkCheck = FrameworkCheck(
+                framework = parsedFramework.code,
+                coveredSteps = jsonArrayToList(fwObj?.optJSONArray("coveredSteps")),
+                missedSteps = jsonArrayToList(fwObj?.optJSONArray("missedSteps"))
+            )
+
+            // 4 Extra Speech Metrics
+            val emObj = obj.optJSONObject("extraMetrics")
+            val extraMetrics = ExtraSpeechMetrics(
+                answerFirstDirect = emObj?.optBoolean("answerFirstDirect", true) ?: true,
+                answerFirstNote = emObj?.optString("answerFirstNote", "")?.trim().orEmpty(),
+                signpostingUsed = emObj?.optBoolean("signpostingUsed", true) ?: true,
+                signpostingNote = emObj?.optString("signpostingNote", "")?.trim().orEmpty(),
+                fillerToPauseNote = emObj?.optString("fillerToPauseNote", "")?.trim().orEmpty(),
+                concisenessFlag = emObj?.optBoolean("concisenessFlag", false) ?: false,
+                concisenessNote = emObj?.optString("concisenessNote", "")?.trim().orEmpty()
+            )
+
+            // Spotlight Live Feedback + Matched Single Drill
+            val spObj = obj.optJSONObject("spotlight")
+            val spotlight = if (spObj != null) {
+                val issue = FocusIssueType.fromCode(spObj.optString("primaryIssue"))
+                SpotlightFeedback(
+                    whatHeldUp = spObj.optString("whatHeldUp", "").trim(),
+                    primaryIssue = issue,
+                    issueHeadline = spObj.optString("issueHeadline", "").trim(),
+                    issueEvidence = spObj.optString("issueEvidence", "").trim(),
+                    matchedDrillTitle = spObj.optString("matchedDrillTitle", "").trim()
+                        .ifBlank { issue.defaultDrillTitle },
+                    matchedDrillAction = spObj.optString("matchedDrillAction", "").trim()
+                        .ifBlank { issue.defaultDrillAction(parsedFramework) },
+                    nextGoal = spObj.optString("nextGoal", "").trim()
+                )
+            } else {
+                SpotlightFeedback()
+            }
+
+            val nextQuestion = parseNextQuestionObject(obj.optJSONObject("nextQuestion"))
+
             PronunciationAccentFeedback(
                 transcription = transcription,
                 pronunciationScore = pronunciationScore,
@@ -416,12 +868,30 @@ class GeminiPronunciationService {
                 cefr = cefr,
                 cefrJustification = cefrJustification,
                 sentenceCorrections = correctionsList.take(4),
-                improvedVersion = obj.optString("improvedVersion", "").trim(),
-                wordUpgrades = upgradesList.take(4)
+                improvedVersion = legacyImproved.ifBlank { betterVersions.natural },
+                wordUpgrades = upgradesList.take(4),
+                fillerBreakdown = fillerBreakdown,
+                directFixes = directFixesList.take(3),
+                betterVersions = betterVersions,
+                frameworkCheck = frameworkCheck,
+                extraMetrics = extraMetrics,
+                spotlight = spotlight,
+                nextQuestion = nextQuestion,
+                modelUsed = modelUsed
             )
         } catch (e: Exception) {
             Log.e("GeminiAI", "Failed to parse Gemini feedback JSON", e)
             throw AnalysisException("Gemini returned an unreadable response. Retry the analysis.")
+        }
+    }
+
+    private fun jsonArrayToList(arr: JSONArray?): List<String> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val value = arr.optString(i, "").trim()
+                if (value.isNotEmpty()) add(value)
+            }
         }
     }
 
@@ -453,7 +923,8 @@ class GeminiPronunciationService {
             ),
             isRealAiGenerated = false,
             cefr = null,
-            cefrJustification = ""
+            cefrJustification = "",
+            modelUsed = "demo"
         )
     }
 
