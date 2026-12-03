@@ -14,6 +14,10 @@ import androidx.room.Query
  * session linked to the session it corrects via [parentSessionId]; [drillIndex]
  * is the position of the drilled [com.example.ai.SentenceCorrection] in the
  * parent result (-1 for full sessions).
+ *
+ * Version 4 adds adaptive coaching metadata ([promptText], [framework],
+ * [difficulty], [topicBucket], [missedSteps], [primaryIssue]) so Gemini can
+ * review the last 4-5 sessions when crafting the next question.
  */
 @Entity(tableName = "sessions")
 data class SessionEntity(
@@ -35,7 +39,13 @@ data class SessionEntity(
     val selfConfidence: Int? = null,
     val parentSessionId: Long? = null,
     val isRedrill: Boolean = false,
-    val drillIndex: Int = -1
+    val drillIndex: Int = -1,
+    val promptText: String = "",
+    val framework: String = "PREP",
+    val difficulty: Int = 2,
+    val topicBucket: String = "everyday life",
+    val missedSteps: String = "",
+    val primaryIssue: String = ""
 )
 
 @Dao
@@ -82,6 +92,10 @@ interface SessionDao {
 
     @Query("SELECT * FROM sessions ORDER BY timestamp DESC LIMIT :limit")
     suspend fun getRecentSessions(limit: Int): List<SessionEntity>
+
+    /** Last N real, full speaking sessions (excludes demo & 30s re-drills) for adaptive question generation. */
+    @Query("SELECT * FROM sessions WHERE isDemo = 0 AND isRedrill = 0 ORDER BY timestamp DESC LIMIT :limit")
+    suspend fun getRecentRealSessions(limit: Int): List<SessionEntity>
 
     @Query("SELECT COUNT(*) FROM sessions WHERE parentSessionId = :parentId")
     suspend fun countRedrills(parentId: Long): Int
