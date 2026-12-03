@@ -218,8 +218,8 @@ class SpeechViewModel(application: Application) : AndroidViewModel(application) 
     private val _redrillAttempt = MutableStateFlow(0)
     val redrillAttempt: StateFlow<Int> = _redrillAttempt.asStateFlow()
 
-    private val _redrillCounts = MutableStateFlow>(emptyMap())
-    val redrillCounts: StateFlow> = _redrillCounts.asStateFlow()
+    private val _redrillCounts = MutableStateFlow(emptyMap<Int, Int>())
+    val redrillCounts = _redrillCounts.asStateFlow()
 
     private var lastInsertedSessionId: Long? = null
 
