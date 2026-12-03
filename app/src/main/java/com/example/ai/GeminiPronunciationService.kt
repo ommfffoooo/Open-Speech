@@ -5,6 +5,8 @@ import android.util.Log
 import androidx.annotation.VisibleForTesting
 import com.example.BuildConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -152,8 +154,8 @@ class GeminiPronunciationService {
 
     private val okHttpClient = OkHttpClient.Builder()
         .connectTimeout(60, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .writeTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(180, TimeUnit.SECONDS)
+        .writeTimeout(180, TimeUnit.SECONDS)
         .build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -206,7 +208,7 @@ class GeminiPronunciationService {
             .put("responseMimeType", "application/json")
             .put("responseSchema", buildAnalysisResponseSchema())
             .put("temperature", 0.4)
-            .put("maxOutputTokens", 4096)
+            .put("maxOutputTokens", 8192)
 
         val rootRequest = JSONObject()
             .put("contents", JSONArray().put(JSONObject().put("parts", partsArray)))
@@ -382,75 +384,89 @@ class GeminiPronunciationService {
      * Tries each model in [modelChain] in order. Automatically falls through to the next
      * model on rate limits (429), model unavailability (404), or server hiccups (5xx).
      */
-    private fun executeWithModelFallback(
+    
+    private suspend fun executeWithModelFallback(
         requestJson: String,
         modelChain: List<String>,
-        client: OkHttpClient
+        client: OkHttpClient,
+        maxRounds: Int = 3
     ): Pair<String, String> {
         val apiKey = BuildConfig.GEMINI_API_KEY
-        var lastError: AnalysisException? = null
+        val errors = mutableListOf<String>()
+        val roundDelaysMs = longArrayOf(3000L, 6000L, 10000L)
 
-        for ((index, modelId) in modelChain.withIndex()) {
-            val isLast = index == modelChain.lastIndex
-            val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=$apiKey"
-            val request = Request.Builder()
-                .url(url)
-                .post(requestJson.toRequestBody(jsonMediaType))
-                .build()
+        for (round in 0 until maxRounds) {
+            for ((index, modelId) in modelChain.withIndex()) {
+                val isLastAttemptOverall = (round == maxRounds - 1) && (index == modelChain.lastIndex)
+                val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=$apiKey"
+                val request = Request.Builder()
+                    .url(url)
+                    .post(requestJson.toRequestBody(jsonMediaType))
+                    .build()
 
-            try {
-                client.newCall(request).execute().use { response ->
-                    val responseString = response.body?.string().orEmpty()
-                    if (!response.isSuccessful) {
-                        val code = response.code
-                        Log.w("GeminiAI", "Model $modelId returned HTTP $code:${response.message}")
-                        val retryable = code == 429 || code == 404 || code in 500..599
-                        lastError = AnalysisException(
-                            if (code == 429) {
-                                "Gemini free-tier rate limit reached (HTTP 429). Wait a few seconds and retry."
-                            } else {
-                                "Gemini request failed on $modelId (HTTP$code). Check your connection and retry."
+                try {
+                    client.newCall(request).execute().use { response ->
+                        val responseString = response.body?.string().orEmpty()
+                        if (!response.isSuccessful) {
+                            val code = response.code
+                            Log.w("GeminiAI", "Round ${round + 1} model $modelId returned HTTP $code: ${response.message}")
+                            errors.add("$modelId: HTTP $code")
+                            val retryable = code == 429 || code == 404 || code in 500..599
+                            if (!retryable) {
+                                throw AnalysisException("Gemini request failed on $modelId (HTTP $code).")
                             }
-                        )
-                        if (retryable && !isLast) {
+                            if (isLastAttemptOverall) {
+                                throw AnalysisException(
+                                    "Gemini servers were busy after retries (${errors.takeLast(2).joinToString(" | ")}). Tap Retry."
+                                )
+                            }
                             return@use
                         }
-                        throw lastError!!
+
+                        if (responseString.isBlank()) {
+                            errors.add("$modelId: empty body")
+                            if (isLastAttemptOverall) {
+                                throw AnalysisException("Empty response from Gemini ($modelId). Tap Retry.")
+                            }
+                            return@use
+                        }
+
+                        val jsonResponse = JSONObject(responseString)
+                        val text = jsonResponse
+                            .optJSONArray("candidates")?.optJSONObject(0)
+                            ?.optJSONObject("content")?.optJSONArray("parts")
+                            ?.optJSONObject(0)?.optString("text")
+                            .orEmpty()
+
+                        if (text.isNotBlank()) {
+                            return text to modelId
+                        }
+
+                        errors.add("$modelId: no feedback text")
+                        if (isLastAttemptOverall) {
+                            throw AnalysisException("Gemini ($modelId) returned no feedback text. Tap Retry.")
+                        }
                     }
-
-                    if (responseString.isBlank()) {
-                        lastError = AnalysisException("Empty response from Gemini ($modelId). Retry the analysis.")
-                        if (!isLast) return@use
-                        throw lastError!!
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: AnalysisException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.e("GeminiAI", "Round ${round + 1} error invoking $modelId", e)
+                    errors.add("$modelId: ${e.javaClass.simpleName}")
+                    if (isLastAttemptOverall) {
+                        throw AnalysisException("Could not reach Gemini (${e.message}). Tap Retry.")
                     }
-
-                    val jsonResponse = JSONObject(responseString)
-                    val text = jsonResponse
-                        .optJSONArray("candidates")?.optJSONObject(0)
-                        ?.optJSONObject("content")?.optJSONArray("parts")
-                        ?.optJSONObject(0)?.optString("text")
-                        .orEmpty()
-
-                    if (text.isNotBlank()) {
-                        return text to modelId
-                    }
-
-                    lastError = AnalysisException("Gemini ($modelId) returned no feedback text. Retry the analysis.")
-                    if (!isLast) return@use
-                    throw lastError!!
                 }
-            } catch (e: AnalysisException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e("GeminiAI", "Error invoking $modelId", e)
-                lastError = AnalysisException("Could not reach Gemini (${e.message}). Check your connection and retry.")
-                if (isLast) throw lastError!!
+
+                delay(roundDelaysMs[round.coerceAtMost(roundDelaysMs.lastIndex)])
             }
         }
 
-        throw lastError ?: AnalysisException("Could not complete Gemini analysis. Please retry.")
+        throw AnalysisException(
+            "Could not complete Gemini analysis (${errors.takeLast(2).joinToString(" | ")}). Tap Retry."
+        )
     }
-
     private fun buildAnalysisPrompt(
         referencePrompt: String,
         elapsedSeconds: Int,
