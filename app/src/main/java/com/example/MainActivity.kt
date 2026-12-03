@@ -8,8 +8,8 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.VisibleForTesting
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
@@ -22,8 +22,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Article
 import androidx.compose.material.icons.filled.*
-import androidx.compose.material.icons.outlined.EmojiEvents
-import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -33,6 +31,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -42,14 +41,25 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.ai.AdaptiveAnalysisContext
+import com.example.ai.AdaptiveEngine
+import com.example.ai.AdaptivePrompt
 import com.example.ai.AnalysisException
+import com.example.ai.BetterVersions
 import com.example.ai.CefrLevel
 import com.example.ai.CefrMapper
+import com.example.ai.DirectFix
+import com.example.ai.ExtraSpeechMetrics
+import com.example.ai.FocusIssueType
+import com.example.ai.FrameworkCheck
+import com.example.ai.GeminiModelMode
 import com.example.ai.GeminiPronunciationService
 import com.example.ai.PhoneticTip
-import com.example.ai.PracticePrompt
 import com.example.ai.PromptLibrary
 import com.example.ai.SentenceCorrection
+import com.example.ai.SpeakingFramework
+import com.example.ai.SpotlightFeedback
+import com.example.ai.TopicBucket
 import com.example.ai.WordUpgrade
 import com.example.audio.AudioRecorderManager
 import com.example.data.OpenSpeechDatabase
@@ -60,8 +70,8 @@ import com.example.ui.components.*
 import com.example.ui.effects.SimpleAudioVisualizer
 import com.example.ui.effects.subtleClick
 import com.example.ui.theme.*
-import com.example.util.rememberHapticHelper
 import com.example.util.ShareProgressHelper
+import com.example.util.rememberHapticHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -128,13 +138,14 @@ data class SpeechMetrics(
     val isRealAiGenerated: Boolean = true,
     val sentenceCorrections: List<SentenceCorrection> = emptyList(),
     val improvedVersion: String = "",
-    val wordUpgrades: List<WordUpgrade> = emptyList()
-)
-
-data class SelfAssessmentData(
-    val fluency: Int,
-    val pronunciation: Int,
-    val confidence: Int
+    val wordUpgrades: List<WordUpgrade> = emptyList(),
+    val fillerBreakdown: String = "",
+    val directFixes: List<DirectFix> = emptyList(),
+    val betterVersions: BetterVersions = BetterVersions(),
+    val frameworkCheck: FrameworkCheck = FrameworkCheck(),
+    val extraMetrics: ExtraSpeechMetrics = ExtraSpeechMetrics(),
+    val spotlight: SpotlightFeedback = SpotlightFeedback(),
+    val modelUsed: String = ""
 )
 
 class SpeechViewModel(application: Application) : AndroidViewModel(application) {
@@ -161,7 +172,7 @@ class SpeechViewModel(application: Application) : AndroidViewModel(application) 
     val metrics: StateFlow<SpeechMetrics> = _metrics.asStateFlow()
 
     // Daily Goal State & Progress (F2: loaded from DataStore + Room, never hardcoded)
-    private val _dailyGoalMinutes = MutableStateFlow(15) // default until DataStore loads
+    private val _dailyGoalMinutes = MutableStateFlow(15)
     val dailyGoalMinutes: StateFlow<Int> = _dailyGoalMinutes.asStateFlow()
 
     // Audio & Gemini AI state
@@ -171,18 +182,21 @@ class SpeechViewModel(application: Application) : AndroidViewModel(application) 
     private val _audioAmplitude = MutableStateFlow(0f)
     val audioAmplitude: StateFlow<Float> = _audioAmplitude.asStateFlow()
 
-    // F8: single source of truth for analysis status (replaces the fixed-delay callback).
+    // Model mode (Auto / 4 Hydrogen / 3.8 Flash)
+    private val _modelMode = MutableStateFlow(GeminiModelMode.AUTO)
+    val modelMode: StateFlow<GeminiModelMode> = _modelMode.asStateFlow()
+
+    // F8: single source of truth for analysis status
     private val _analysisUiState = MutableStateFlow<AnalysisUiState>(AnalysisUiState.Idle)
     val analysisUiState: StateFlow<AnalysisUiState> = _analysisUiState.asStateFlow()
 
-    // F1: single in-flight analysis job; F6: single amplitude collector.
     private var analysisJob: Job? = null
     private var amplitudeCollectJob: Job? = null
+    private var promptRefreshJob: Job? = null
 
     /** Permission request that resumes the action the user actually tapped (start/retry/drill). */
     var pendingAction: (() -> Unit)? = null
 
-    /** True while analysis is running — used to gate session starts. */
     var recordedAudioFile: File? = null
         private set
 
@@ -190,15 +204,11 @@ class SpeechViewModel(application: Application) : AndroidViewModel(application) 
     private val _previousAttempt = MutableStateFlow<SessionEntity?>(null)
     val previousAttempt: StateFlow<SessionEntity?> = _previousAttempt.asStateFlow()
 
-    // Feature 12: Metacognitive Self-Assessment (Dörnyei 2005)
-    private val _currentSelfAssessment = MutableStateFlow<SelfAssessmentData?>(null)
-    val currentSelfAssessment: StateFlow<SelfAssessmentData?> = _currentSelfAssessment.asStateFlow()
+    // Active micro-drill reminder carried into RecordingScreen when user taps "Practice Again"
+    private val _activeDrillReminder = MutableStateFlow<Pair<String, String>?>(null)
+    val activeDrillReminder: StateFlow<Pair<String, String>?> = _activeDrillReminder.asStateFlow()
 
-    private val _showSelfAssessmentDialog = MutableStateFlow(false)
-    val showSelfAssessmentDialog: StateFlow<Boolean> = _showSelfAssessmentDialog.asStateFlow()
-
-    // Feature 19: "Say it again" re-drill loop (Lyster & Saito 2010) — a focused
-    // 30s re-record of one sentence correction, linked to its parent session.
+    // Feature 19: "Say it again" re-drill loop (Lyster & Saito 2010)
     private val _redrillTarget = MutableStateFlow<RedrillTarget?>(null)
     val redrillTarget: StateFlow<RedrillTarget?> = _redrillTarget.asStateFlow()
 
@@ -208,8 +218,8 @@ class SpeechViewModel(application: Application) : AndroidViewModel(application) 
     private val _redrillAttempt = MutableStateFlow(0)
     val redrillAttempt: StateFlow<Int> = _redrillAttempt.asStateFlow()
 
-    private val _redrillCounts = MutableStateFlow<Map<Int, Int>>(emptyMap())
-    val redrillCounts: StateFlow<Map<Int, Int>> = _redrillCounts.asStateFlow()
+    private val _redrillCounts = MutableStateFlow>(emptyMap())
+    val redrillCounts: StateFlow> = _redrillCounts.asStateFlow()
 
     private var lastInsertedSessionId: Long? = null
 
@@ -238,24 +248,35 @@ class SpeechViewModel(application: Application) : AndroidViewModel(application) 
     private val _badges = MutableStateFlow(baseBadges())
     val badges: StateFlow<List<MilestoneBadge>> = _badges.asStateFlow()
 
-    // F9: prompt library + rotation; F10: user level + onboarding.
+    // Adaptive prompt, difficulty (1..5), and rotation state
     private val _userLevel = MutableStateFlow(CefrLevel.B1)
     val userLevel: StateFlow<CefrLevel> = _userLevel.asStateFlow()
 
-    private val _currentPrompt = MutableStateFlow(PromptLibrary.prompts.random())
-    val currentPrompt: StateFlow<PracticePrompt> = _currentPrompt.asStateFlow()
-    private val recentPromptIds = ArrayDeque<String>(6)
+    private val _currentDifficulty = MutableStateFlow(2)
+    val currentDifficulty: StateFlow<Int> = _currentDifficulty.asStateFlow()
 
-    // Prompts the learner has already practiced (loaded from saved sessions at startup).
+    private var strongStreak: Int = 0
+    private var lastTopicBucketIndex: Int = -1
+    private val recentPromptTexts = mutableListOf<String>()
+    private val recentFallbackIds = ArrayDeque<String>(6)
     private val practicedPromptIds = mutableSetOf<String>()
 
-    /** Random prompt that avoids [exclude] and prefers ones never practiced. */
-    private fun pickFreshPrompt(exclude: Set<String>): PracticePrompt {
-        val all = PromptLibrary.prompts
-        return all.filter { it.id !in exclude && it.id !in practicedPromptIds }.randomOrNull()
-            ?: all.filter { it.id !in exclude }.randomOrNull()
-            ?: all.random()
-    }
+    /** Pre-generated AI question ready from the last session for zero-wait switching. */
+    private var preloadedNextPrompt: AdaptivePrompt? = null
+
+    private val _isLoadingNewPrompt = MutableStateFlow(false)
+    val isLoadingNewPrompt: StateFlow<Boolean> = _isLoadingNewPrompt.asStateFlow()
+
+    private val _currentPrompt = MutableStateFlow(
+        AdaptivePrompt.fromLibraryFallback(
+            prompt = PromptLibrary.prompts.random(),
+            framework = SpeakingFramework.PREP,
+            difficulty = 2,
+            topicBucket = TopicBucket.EVERYDAY_LIFE,
+            why = "Warm-up prompt to calibrate your baseline."
+        )
+    )
+    val currentPrompt: StateFlow<AdaptivePrompt> = _currentPrompt.asStateFlow()
 
     private val _showOnboarding = MutableStateFlow(false)
     val showOnboarding: StateFlow<Boolean> = _showOnboarding.asStateFlow()
@@ -265,15 +286,52 @@ class SpeechViewModel(application: Application) : AndroidViewModel(application) 
             _dailyGoalMinutes.value = prefs.dailyGoalMinutes.first()
             _userLevel.value = prefs.userLevel.first()
             _showOnboarding.value = !prefs.onboardingDone.first()
-            // Start follow-up collectors so later changes (e.g. goal edits) stick.
+            _currentDifficulty.value = prefs.currentDifficulty.first()
+            strongStreak = prefs.strongStreak.first()
+            lastTopicBucketIndex = prefs.lastTopicBucketIndex.first()
+            _modelMode.value = prefs.modelMode.first()
+            recentPromptTexts.clear()
+            recentPromptTexts.addAll(prefs.recentPromptTexts.first())
+
+            // Start directly on the saved next question if one exists on-device.
+            val savedPrompt = prefs.savedNextPrompt.first()
+            practicedPromptIds.addAll(sessionDao.getRecentSessions(1000).map { it.promptId })
+            if (savedPrompt != null) {
+                _currentPrompt.value = savedPrompt
+            } else if (_currentPrompt.value.id in practicedPromptIds) {
+                _currentPrompt.value = buildFallbackPrompt(
+                    framework = SpeakingFramework.PREP,
+                    difficulty = _currentDifficulty.value,
+                    bucket = TopicBucket.EVERYDAY_LIFE,
+                    why = "Fresh starter prompt from your practice library."
+                )
+            }
+
             launch { prefs.dailyGoalMinutes.collect { _dailyGoalMinutes.value = it } }
             launch { prefs.userLevel.collect { _userLevel.value = it } }
-            practicedPromptIds.addAll(sessionDao.getRecentSessions(1000).map { it.promptId })
-            if (_currentPrompt.value.id in practicedPromptIds) {
-                _currentPrompt.value = pickFreshPrompt(emptySet())
-            }
+            launch { prefs.modelMode.collect { _modelMode.value = it } }
             refreshProgress()
         }
+    }
+
+    private fun buildFallbackPrompt(
+        framework: SpeakingFramework,
+        difficulty: Int,
+        bucket: TopicBucket,
+        why: String
+    ): AdaptivePrompt {
+        val exclude = recentFallbackIds.toSet() + _currentPrompt.value.id
+        val all = PromptLibrary.prompts
+        val chosen = all.filter { it.id !in exclude && it.id !in practicedPromptIds }.randomOrNull()
+            ?: all.filter { it.id !in exclude }.randomOrNull()
+            ?: all.random()
+        return AdaptivePrompt.fromLibraryFallback(
+            prompt = chosen,
+            framework = framework,
+            difficulty = difficulty,
+            topicBucket = bucket,
+            why = why
+        )
     }
 
     /** Recomputes all progress numbers from the Room session log (F2). */
@@ -303,13 +361,11 @@ class SpeechViewModel(application: Application) : AndroidViewModel(application) 
                 else -> badge
             }
         }
-        // Celebration banner only for badges unlocked by the latest session (F2).
         _recentUnlockedBadge.value =
             _badges.value.firstOrNull { it.isUnlocked && it.id !in previouslyUnlocked }
     }
 
     private fun currentEpochDay(): Long {
-        // Local-day bucket (DST-aware) so streaks break at local midnight, not UTC.
         val now = System.currentTimeMillis()
         return (now + java.util.TimeZone.getDefault().getOffset(now)) / 86_400_000L
     }
@@ -322,6 +378,11 @@ class SpeechViewModel(application: Application) : AndroidViewModel(application) 
         val coerced = minutes.coerceIn(1, 120)
         _dailyGoalMinutes.value = coerced
         viewModelScope.launch { prefs.setDailyGoalMinutes(coerced) }
+    }
+
+    fun setModelMode(mode: GeminiModelMode) {
+        _modelMode.value = mode
+        viewModelScope.launch { prefs.setModelMode(mode) }
     }
 
     fun completeOnboarding() {
@@ -342,85 +403,180 @@ class SpeechViewModel(application: Application) : AndroidViewModel(application) 
         _totalTargetSeconds.value = preset.durationSeconds
     }
 
-    /** F9: rotates to the next prompt for the user's level, avoiding recent repeats. */
-        private var aiSuggestedPromptId: String? = null
-    private var suggestionJob: Job? = null
-
+    /**
+     * Switches to the next prompt:
+     * 1. If an AI-written prompt was preloaded by the last session, switches immediately (zero wait).
+     * 2. Otherwise asks Gemini for a fresh AI question and falls back to the 54-question library if offline.
+     */
     fun requestNewPrompt() {
         _previousAttempt.value = null
-        _currentSelfAssessment.value = null
+        _activeDrillReminder.value = null
         clearRedrillState()
-        recentPromptIds.addLast(_currentPrompt.value.id)
-        while (recentPromptIds.size > 5) recentPromptIds.removeFirst()
-        val suggested = aiSuggestedPromptId?.let { id ->
-            PromptLibrary.prompts.firstOrNull { it.id == id }
-        }
-        aiSuggestedPromptId = null
-        _currentPrompt.value =
-            suggested ?: pickFreshPrompt(recentPromptIds.toSet())
-    }
 
-    /** Asks Gemini (in the background) which topic suits the learner next. */
-    private fun prefetchNextPromptSuggestion() {
-        suggestionJob?.cancel()
-        suggestionJob = viewModelScope.launch {
+        val prev = _currentPrompt.value
+        recentFallbackIds.addLast(prev.id)
+        while (recentFallbackIds.size > 5) recentFallbackIds.removeFirst()
+
+        val ready = preloadedNextPrompt
+        if (ready != null && !ready.text.equals(prev.text, ignoreCase = true)) {
+            preloadedNextPrompt = null
+            _currentPrompt.value = ready
+            viewModelScope.launch {
+                prefs.saveNextPrompt(ready)
+            }
+            return
+        }
+
+        promptRefreshJob?.cancel()
+        promptRefreshJob = viewModelScope.launch {
+            _isLoadingNewPrompt.value = true
             try {
-                val recent = sessionDao.getRecentSessions(8)
-                    .filter { !it.isDemo && !it.isRedrill }
-                if (recent.isEmpty()) return@launch
-                val exclude = recentPromptIds.toSet() + _currentPrompt.value.id
-                val candidates = PromptLibrary.prompts
-                    .filter { it.id !in exclude }
-                    .shuffled()
-                    .take(25)
-                if (candidates.isEmpty()) return@launch
-                val summary = recent.joinToString("\n") { s ->
-                    val topic = PromptLibrary.prompts.firstOrNull { it.id == s.promptId }?.text
-                        ?: "custom topic"
-                    "- \"$topic\": score ${s.score}, ${s.wpm} WPM, ${s.pauses} pauses, " +
-                        "${s.fillers} fillers, grammar ${s.accuracy}%, ${s.durationSec}s"
-                }
-                val id = geminiService.pickNextPrompt(candidates, summary)
-                if (id != null) aiSuggestedPromptId = id
+                val ctx = buildAdaptiveContext(isRedrill = false)
+                val aiPrompt = geminiService.generateNextQuestion(
+                    adaptiveContext = ctx,
+                    modelMode = _modelMode.value
+                )
+                val (nextBucket, nextIdx) = AdaptiveEngine.nextTopicBucket(lastTopicBucketIndex)
+                lastTopicBucketIndex = nextIdx
+                prefs.setLastTopicBucketIndex(nextIdx)
+
+                val chosen = aiPrompt ?: buildFallbackPrompt(
+                    framework = ctx.nextFramework,
+                    difficulty = _currentDifficulty.value,
+                    bucket = nextBucket,
+                    why = "Offline fallback from your practice library."
+                )
+                _currentPrompt.value = chosen
+                prefs.saveNextPrompt(chosen)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                // Ignore: the random pick is used instead.
+            } catch (_: Exception) {
+                val (nextBucket, nextIdx) = AdaptiveEngine.nextTopicBucket(lastTopicBucketIndex)
+                lastTopicBucketIndex = nextIdx
+                val fallback = buildFallbackPrompt(
+                    framework = AdaptiveEngine.pickNextFramework(
+                        listOf(_currentPrompt.value.framework.code),
+                        emptyMap()
+                    ),
+                    difficulty = _currentDifficulty.value,
+                    bucket = nextBucket,
+                    why = "Offline fallback from your practice library."
+                )
+                _currentPrompt.value = fallback
+                prefs.saveNextPrompt(fallback)
+            } finally {
+                _isLoadingNewPrompt.value = false
             }
         }
     }
 
-    /** Feature 12: Saves user's self-ratings and attaches them to the session. */
-    fun submitSelfAssessment(fluency: Int, pronunciation: Int, confidence: Int) {
-        _currentSelfAssessment.value = SelfAssessmentData(fluency, pronunciation, confidence)
-        _showSelfAssessmentDialog.value = false
-        lastInsertedSessionId?.let { id ->
-            viewModelScope.launch {
-                sessionDao.updateSelfAssessment(id, fluency, pronunciation, confidence)
+    /**
+     * Builds the last 4–5 session summary, missed-step counts, rotating framework,
+     * topic bucket, and recent 15 asked questions for Gemini.
+     */
+    private suspend fun buildAdaptiveContext(isRedrill: Boolean): AdaptiveAnalysisContext {
+        val recentReal = sessionDao.getRecentRealSessions(5)
+        val recentFrameworks = buildList {
+            add(_currentPrompt.value.framework.code)
+            recentReal.forEach { add(it.framework) }
+        }
+        val missedByFramework = mutableMapOf<SpeakingFramework, Int>()
+        recentReal.forEach { session ->
+            val fw = SpeakingFramework.fromCode(session.framework)
+            val missedCount = session.missedSteps
+                .split(",")
+                .map { it.trim() }
+                .count { it.isNotEmpty() }
+            if (missedCount > 0) {
+                missedByFramework[fw] = (missedByFramework[fw] ?: 0) + missedCount
             }
         }
+        val nextFramework = AdaptiveEngine.pickNextFramework(recentFrameworks, missedByFramework)
+        val (nextBucket, _) = AdaptiveEngine.nextTopicBucket(lastTopicBucketIndex)
+
+        val summary = recentReal.joinToString("\n") { s ->
+            val topic = s.promptText.ifBlank {
+                PromptLibrary.prompts.firstOrNull { it.id == s.promptId }?.text ?: "custom prompt"
+            }
+            val missedLabel = s.missedSteps.ifBlank { "none" }
+            "- [${s.framework} L${s.difficulty}] \"$topic\": score ${s.score}, grammar ${s.accuracy}%, " +
+                "${s.wpm} WPM, ${s.pauses} pauses, ${s.fillers} fillers, missed steps: $missedLabel"
+        }
+
+        val combinedRecentQuestions = buildList {
+            add(_currentPrompt.value.text)
+            recentPromptTexts.forEach { q ->
+                if (none { it.equals(q, ignoreCase = true) }) add(q)
+            }
+        }.take(15)
+
+        return AdaptiveAnalysisContext(
+            activeFramework = _currentPrompt.value.framework,
+            currentDifficulty = _currentDifficulty.value,
+            strongStreak = strongStreak,
+            recentSessionsSummary = summary,
+            recentPromptTexts = combinedRecentQuestions,
+            nextFramework = nextFramework,
+            nextTopicBucket = nextBucket,
+            isRedrill = isRedrill
+        )
     }
 
-    fun dismissSelfAssessment() {
-        _showSelfAssessmentDialog.value = false
-    }
-
-    /** Feature 11: Retries the exact same prompt to practice task repetition. */
+    /** Feature 11 + Live Spotlight: Retries the same prompt while carrying the matched micro-drill reminder. */
     fun retryCurrentPrompt(context: Context? = null) {
-        _currentSelfAssessment.value = null
+        val sp = _metrics.value.spotlight
+        _activeDrillReminder.value = if (
+            sp.primaryIssue != FocusIssueType.NONE &&
+            sp.matchedDrillTitle.isNotBlank() &&
+            sp.matchedDrillAction.isNotBlank()
+        ) {
+            sp.matchedDrillTitle to sp.matchedDrillAction
+        } else {
+            null
+        }
         clearRedrillState()
+        startRecording(context, preserveDrillReminder = true)
+    }
+
+    /**
+     * Switches to the preloaded AI next question immediately (or falls back to library)
+     * and launches a fresh recording right from the Result screen.
+     */
+    fun practiceNextPrompt(context: Context? = null) {
+        _previousAttempt.value = null
+        _activeDrillReminder.value = null
+        clearRedrillState()
+        val prev = _currentPrompt.value
+        val ready = preloadedNextPrompt
+        if (ready != null && !ready.text.equals(prev.text, ignoreCase = true)) {
+            preloadedNextPrompt = null
+            _currentPrompt.value = ready
+            viewModelScope.launch { prefs.saveNextPrompt(ready) }
+        } else {
+            val (nextBucket, nextIdx) = AdaptiveEngine.nextTopicBucket(lastTopicBucketIndex)
+            lastTopicBucketIndex = nextIdx
+            val fallback = buildFallbackPrompt(
+                framework = AdaptiveEngine.pickNextFramework(listOf(prev.framework.code), emptyMap()),
+                difficulty = _currentDifficulty.value,
+                bucket = nextBucket,
+                why = "Next prompt from your practice library."
+            )
+            _currentPrompt.value = fallback
+            viewModelScope.launch {
+                prefs.setLastTopicBucketIndex(nextIdx)
+                prefs.saveNextPrompt(fallback)
+            }
+        }
         startRecording(context)
     }
 
     /**
      * Feature 19: starts a focused 30-second re-drill of one sentence correction
-     * from the current result. The parent result is kept as the delta baseline and
-     * the completed drill links back to its parent session in Room.
+     * from the current result.
      */
     fun startRedrill(index: Int, context: Context? = null) {
         val corrections = _metrics.value.sentenceCorrections
         if (index !in corrections.indices) return
-        // F1: never start a new session while analysis is in flight.
         if (_appState.value == AppState.Analyzing) return
         analysisJob?.cancel()
         val correction = corrections[index]
@@ -432,8 +588,7 @@ class SpeechViewModel(application: Application) : AndroidViewModel(application) 
             rule = correction.rule
         )
         _previousAttempt.value = null
-        _currentSelfAssessment.value = null
-        _showSelfAssessmentDialog.value = false
+        _activeDrillReminder.value = null
         _analysisUiState.value = AnalysisUiState.Idle
         _selectedPreset.value = TimerPreset.THIRTY_SEC
         _totalTargetSeconds.value = TimerPreset.THIRTY_SEC.durationSeconds
@@ -461,7 +616,6 @@ class SpeechViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    /** Feature 19: clears re-drill state when leaving the drill chain. */
     private fun clearRedrillState() {
         _redrillTarget.value = null
         _redrillBaseline.value = null
@@ -469,12 +623,11 @@ class SpeechViewModel(application: Application) : AndroidViewModel(application) 
         _redrillCounts.value = emptyMap()
     }
 
-    fun startRecording(context: Context? = null) {
-        // F1: never start a new session while analysis is in flight.
+    fun startRecording(context: Context? = null, preserveDrillReminder: Boolean = false) {
         if (_appState.value == AppState.Analyzing) return
         analysisJob?.cancel()
         clearRedrillState()
-        _showSelfAssessmentDialog.value = false
+        if (!preserveDrillReminder) _activeDrillReminder.value = null
         _analysisUiState.value = AnalysisUiState.Idle
         _totalTargetSeconds.value = _selectedPreset.value.durationSeconds
         _elapsedSeconds.value = 0
@@ -483,16 +636,13 @@ class SpeechViewModel(application: Application) : AndroidViewModel(application) 
         beginCapture(context)
     }
 
-    /** Starts mic capture + amplitude polling; shared by full sessions and re-drills. */
     private fun beginCapture(context: Context?) {
         if (context != null) {
             val manager = audioRecorderManager ?: AudioRecorderManager(context.applicationContext, viewModelScope).also {
                 audioRecorderManager = it
             }
             if (manager.hasRecordPermission()) {
-                // F7: startRecording now fails fast when already recording.
                 if (manager.startRecording().isSuccess) {
-                    // F6: single amplitude collector — cancel the previous one first.
                     amplitudeCollectJob?.cancel()
                     amplitudeCollectJob = viewModelScope.launch {
                         manager.amplitude.collect { amp ->
@@ -504,7 +654,6 @@ class SpeechViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    /** Pausing now pauses the recorder too — the mic is no longer hot while "paused". */
     fun togglePause() {
         val manager = audioRecorderManager ?: return
         if (_isPaused.value) {
@@ -521,7 +670,6 @@ class SpeechViewModel(application: Application) : AndroidViewModel(application) 
     fun tickTimer() {
         if (_appState.value != AppState.Recording || _isPaused.value) return
         _elapsedSeconds.value += 1
-        // Auto stop when countdown finishes for non-freeflow preset
         val target = _totalTargetSeconds.value
         if (target > 0 && _elapsedSeconds.value >= target) {
             stopRecording()
@@ -529,7 +677,6 @@ class SpeechViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun stopRecording() {
-        // F1: single entry into analysis — ignore double taps / timer race.
         if (_appState.value != AppState.Recording) return
         _appState.value = AppState.Analyzing
         recordedAudioFile = audioRecorderManager?.stopRecording()
@@ -539,7 +686,6 @@ class SpeechViewModel(application: Application) : AndroidViewModel(application) 
         launchAnalysis()
     }
 
-    /** F8: retry after an error, keeping the recorded file and timer values. */
     fun retryAnalysis() {
         if (_appState.value == AppState.Analyzing || recordedAudioFile == null) return
         _appState.value = AppState.Analyzing
@@ -557,14 +703,13 @@ class SpeechViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * F1: the ONLY place that runs Gemini analysis. Guarded by [analysisJob] so
-     * at most one analysis runs per session — the Analyzing screen is passive.
+     * Single-call Gemini analysis: evaluates live audio, builds Spotlight + 3-layer feedback,
+     * updates adaptive difficulty, and stores the pre-generated next AI question on-device.
+     * Jumps straight to ResultScreen with no Self-Assessment pop-up.
      */
     private fun launchAnalysis() {
         analysisJob?.cancel()
         analysisJob = viewModelScope.launch {
-            // Never ask Gemini to grade silence: without audio the model would
-            // hallucinate a transcript + score that looks real.
             val audio = recordedAudioFile
             if (audio == null || !audio.exists() || audio.length() < 2_000) {
                 _analysisUiState.value = AnalysisUiState.Error(
@@ -573,25 +718,28 @@ class SpeechViewModel(application: Application) : AndroidViewModel(application) 
                 _appState.value = AppState.Dashboard
                 return@launch
             }
-            setLoadingStep("Sending microphone recording to Gemini AI...")
-            delay(500)
-            setLoadingStep("Evaluating pronunciation phonemes, syllable stress & accent...")
+            setLoadingStep("Sending live audio to Gemini AI...")
+            delay(350)
+            setLoadingStep("Analyzing fillers, structure, phrasing & preparing your next prompt...")
 
             val elapsed = _elapsedSeconds.value.coerceAtLeast(10)
             val target = _totalTargetSeconds.value
             val prompt = _currentPrompt.value
+            val redrill = _redrillTarget.value
 
             try {
+                val adaptiveContext = buildAdaptiveContext(isRedrill = redrill != null)
                 val feedbackResult = geminiService.analyzeSpeech(
                     audioFile = recordedAudioFile,
                     referencePrompt = prompt.text,
-                    elapsedSeconds = elapsed
+                    elapsedSeconds = elapsed,
+                    modelMode = _modelMode.value,
+                    adaptiveContext = adaptiveContext
                 )
 
-                setLoadingStep("Synthesizing pronunciation & accent feedback...")
-                delay(300)
+                setLoadingStep("Building your live feedback card...")
+                delay(200)
 
-                // F5: prefer the model-graded CEFR when real, else the local rubric.
                 val cefrLabel: String
                 val cefrJustification: String
                 if (feedbackResult.isRealAiGenerated && feedbackResult.cefr != null) {
@@ -629,19 +777,23 @@ class SpeechViewModel(application: Application) : AndroidViewModel(application) 
                     isRealAiGenerated = feedbackResult.isRealAiGenerated,
                     sentenceCorrections = feedbackResult.sentenceCorrections,
                     improvedVersion = feedbackResult.improvedVersion,
-                    wordUpgrades = feedbackResult.wordUpgrades
+                    wordUpgrades = feedbackResult.wordUpgrades,
+                    fillerBreakdown = feedbackResult.fillerBreakdown,
+                    directFixes = feedbackResult.directFixes,
+                    betterVersions = feedbackResult.betterVersions,
+                    frameworkCheck = feedbackResult.frameworkCheck,
+                    extraMetrics = feedbackResult.extraMetrics,
+                    spotlight = feedbackResult.spotlight,
+                    modelUsed = feedbackResult.modelUsed
                 )
 
-                // Feature 11: Fetch previous attempt for this prompt before inserting current one
                 val prev = sessionDao.getPreviousSessionForPrompt(prompt.id)
                 _previousAttempt.value = prev
 
-                // Feature 19: link a completed re-drill to its parent session.
-                val redrill = _redrillTarget.value
                 val parentId = if (redrill != null) lastInsertedSessionId else null
                 val priorRedrills = if (parentId != null) sessionDao.countRedrills(parentId) else 0
+                val missedStepsCsv = feedbackResult.frameworkCheck.missedSteps.joinToString(",")
 
-                // F2: persist the session, then recompute all progress from the DB.
                 val insertedId = sessionDao.insert(
                     SessionEntity(
                         epochDay = currentEpochDay(),
@@ -658,30 +810,70 @@ class SpeechViewModel(application: Application) : AndroidViewModel(application) 
                         audioPath = recordedAudioFile?.absolutePath,
                         parentSessionId = parentId,
                         isRedrill = redrill != null,
-                        drillIndex = redrill?.index ?: -1
+                        drillIndex = redrill?.index ?: -1,
+                        promptText = prompt.text,
+                        framework = prompt.framework.code,
+                        difficulty = prompt.difficulty,
+                        topicBucket = prompt.topicBucket.label,
+                        missedSteps = missedStepsCsv,
+                        primaryIssue = feedbackResult.spotlight.primaryIssue.code
                     )
                 )
                 lastInsertedSessionId = insertedId
                 practicedPromptIds.add(prompt.id)
+
                 if (redrill != null) {
                     _redrillAttempt.value = priorRedrills + 1
                     _redrillCounts.value = _redrillCounts.value +
                         (redrill.index to ((_redrillCounts.value[redrill.index] ?: 0) + 1))
-                    // Target consumed; the baseline stays so the banner can show deltas.
                     _redrillTarget.value = null
-                }
-                refreshProgress()
+                } else if (feedbackResult.isRealAiGenerated) {
+                    // Record asked prompt to prevent repeats in future AI questions.
+                    recentPromptTexts.removeAll { it.equals(prompt.text, ignoreCase = true) }
+                    recentPromptTexts.add(0, prompt.text)
+                    while (recentPromptTexts.size > 15) recentPromptTexts.removeAt(recentPromptTexts.lastIndex)
+                    prefs.appendRecentPromptText(prompt.text)
 
+                    // Update difficulty deterministically (+1 after 3 strong sessions, -1 after 1 rough one).
+                    val (nextDiff, nextStreak) = AdaptiveEngine.updateDifficulty(
+                        currentDifficulty = _currentDifficulty.value,
+                        strongStreak = strongStreak,
+                        score = feedbackResult.pronunciationScore,
+                        accuracy = feedbackResult.accuracy,
+                        fillers = feedbackResult.fillers,
+                        missedStepCount = feedbackResult.frameworkCheck.missedSteps.size
+                    )
+                    _currentDifficulty.value = nextDiff
+                    strongStreak = nextStreak
+                    prefs.saveDifficultyState(nextDiff, nextStreak)
+
+                    // Advance topic bucket and save the AI-written next question on-device (zero wait on New prompt / next launch).
+                    val (nextBucket, nextIdx) = AdaptiveEngine.nextTopicBucket(lastTopicBucketIndex)
+                    lastTopicBucketIndex = nextIdx
+                    prefs.setLastTopicBucketIndex(nextIdx)
+
+                    val preparedNext = feedbackResult.nextQuestion?.copy(
+                        difficulty = nextDiff,
+                        framework = adaptiveContext.nextFramework,
+                        topicBucket = nextBucket
+                    ) ?: buildFallbackPrompt(
+                        framework = adaptiveContext.nextFramework,
+                        difficulty = nextDiff,
+                        bucket = nextBucket,
+                        why = "Next prompt ready based on your recent session."
+                    )
+                    preloadedNextPrompt = preparedNext
+                    prefs.saveNextPrompt(preparedNext)
+                }
+
+                refreshProgress()
                 _analysisUiState.value = AnalysisUiState.Idle
-                if (redrill == null) prefetchNextPromptSuggestion()
-                // Self-assessment is only meaningful for full sessions, not 30s re-drills.
-                // (Skipping it here also keeps lastInsertedSessionId → parent linkage intact.)
-                _showSelfAssessmentDialog.value = (redrill == null)
+                _activeDrillReminder.value = null
+                // Jump straight to live results (no Self-Assessment pop-up).
                 _appState.value = AppState.Result
             } catch (e: CancellationException) {
                 throw e
             } catch (e: AnalysisException) {
-                // F8: surface the error — never silently substitute fake scores.
                 _analysisUiState.value =
                     AnalysisUiState.Error(e.message ?: "Analysis failed. Retry when online.")
                 _appState.value = AppState.Dashboard
@@ -695,18 +887,24 @@ class SpeechViewModel(application: Application) : AndroidViewModel(application) 
 
     fun backToDashboard() {
         clearRedrillState()
+        _activeDrillReminder.value = null
+        // Surface the newly generated AI question when returning home so it's ready right away.
+        preloadedNextPrompt?.let { ready ->
+            preloadedNextPrompt = null
+            _currentPrompt.value = ready
+        }
         _appState.value = AppState.Dashboard
     }
 
     override fun onCleared() {
         analysisJob?.cancel()
         amplitudeCollectJob?.cancel()
+        promptRefreshJob?.cancel()
         audioRecorderManager?.release()
         super.onCleared()
     }
 
     companion object {
-        /** Static badge definitions; progress comes from [refreshProgress] (F2). */
         fun baseBadges(): List<MilestoneBadge> = listOf(
             MilestoneBadge(
                 id = "streak_7",
@@ -788,7 +986,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        // Remembered choice; first launch follows the phone's dark setting.
         val themePrefs = getSharedPreferences("openspeech_theme", Context.MODE_PRIVATE)
         ThemeState.isDark = if (themePrefs.contains("dark")) {
             themePrefs.getBoolean("dark", false)
@@ -837,12 +1034,12 @@ fun OpenSpeechApp(modifier: Modifier = Modifier, viewModel: SpeechViewModel = vi
     val audioAmplitude by viewModel.audioAmplitude.collectAsState()
     val analysisUiState by viewModel.analysisUiState.collectAsState()
     val currentPrompt by viewModel.currentPrompt.collectAsState()
-    val userLevel by viewModel.userLevel.collectAsState()
+    val isLoadingNewPrompt by viewModel.isLoadingNewPrompt.collectAsState()
+    val modelMode by viewModel.modelMode.collectAsState()
     val avgWpm by viewModel.avgWpm.collectAsState()
     val showOnboarding by viewModel.showOnboarding.collectAsState()
     val previousAttempt by viewModel.previousAttempt.collectAsState()
-    val currentSelfAssessment by viewModel.currentSelfAssessment.collectAsState()
-    val showSelfAssessmentDialog by viewModel.showSelfAssessmentDialog.collectAsState()
+    val activeDrillReminder by viewModel.activeDrillReminder.collectAsState()
     val analysisStepMessage = (analysisUiState as? AnalysisUiState.Loading)?.step
         ?: "Analyzing your speech with Gemini AI..."
     val analysisError = (analysisUiState as? AnalysisUiState.Error)?.message
@@ -860,7 +1057,6 @@ fun OpenSpeechApp(modifier: Modifier = Modifier, viewModel: SpeechViewModel = vi
         contract = ActivityResultContracts.RequestPermission(),
         onResult = { granted ->
             hasAudioPermission = granted
-            // Resume exactly what the user tapped (start / retry / re-drill).
             if (granted) viewModel.pendingAction?.invoke()
             viewModel.pendingAction = null
         }
@@ -884,7 +1080,8 @@ fun OpenSpeechApp(modifier: Modifier = Modifier, viewModel: SpeechViewModel = vi
         when (currentState) {
             AppState.Dashboard -> DashboardScreen(
                 prompt = currentPrompt,
-                userLevel = userLevel,
+                isLoadingNewPrompt = isLoadingNewPrompt,
+                selectedModelMode = modelMode,
                 selectedPreset = viewModel.selectedPreset.collectAsState().value,
                 badges = badges,
                 streakDays = streakDays,
@@ -897,6 +1094,7 @@ fun OpenSpeechApp(modifier: Modifier = Modifier, viewModel: SpeechViewModel = vi
                 onRetryAnalysis = { viewModel.retryAnalysis() },
                 onDismissError = { viewModel.clearAnalysisError() },
                 onNewPrompt = { viewModel.requestNewPrompt() },
+                onSelectModelMode = { viewModel.setModelMode(it) },
                 onOpenGoalDialog = { viewModel.openGoalDialog() },
                 onBadgeClick = { viewModel.selectBadge(it) },
                 onSelectPreset = { viewModel.selectPreset(it) },
@@ -912,6 +1110,8 @@ fun OpenSpeechApp(modifier: Modifier = Modifier, viewModel: SpeechViewModel = vi
                 amplitude = audioAmplitude,
                 hasRecordPermission = hasAudioPermission,
                 redrillTarget = viewModel.redrillTarget.collectAsState().value,
+                activeFramework = currentPrompt.framework,
+                activeDrillReminder = activeDrillReminder,
                 onRequestPermission = {
                     permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                 },
@@ -932,7 +1132,6 @@ fun OpenSpeechApp(modifier: Modifier = Modifier, viewModel: SpeechViewModel = vi
                 recentBadge = recentUnlockedBadge,
                 audioFile = viewModel.recordedAudioFile,
                 previousAttempt = previousAttempt,
-                selfAssessment = currentSelfAssessment,
                 redrillBaseline = viewModel.redrillBaseline.collectAsState().value,
                 redrillAttempt = viewModel.redrillAttempt.collectAsState().value,
                 redrillCounts = viewModel.redrillCounts.collectAsState().value,
@@ -944,8 +1143,7 @@ fun OpenSpeechApp(modifier: Modifier = Modifier, viewModel: SpeechViewModel = vi
                     withMicPermission { viewModel.startRedrill(index, context) }
                 },
                 onPracticeAgain = {
-                    viewModel.requestNewPrompt()
-                    withMicPermission { viewModel.startRecording(context) }
+                    withMicPermission { viewModel.practiceNextPrompt(context) }
                 },
                 onShare = {
                     ShareProgressHelper.launchShareSheet(
@@ -977,31 +1175,21 @@ fun OpenSpeechApp(modifier: Modifier = Modifier, viewModel: SpeechViewModel = vi
         )
     }
 
-    // F10: first-run onboarding explaining mic use + demo vs AI mode.
     if (showOnboarding) {
         OnboardingDialog(
             onContinue = { viewModel.completeOnboarding() }
         )
     }
-
-    // Feature 12: Post-session self-assessment reflection dialog (Dörnyei 2005)
-    if (showSelfAssessmentDialog) {
-        SelfAssessmentDialog(
-            onDismiss = { viewModel.dismissSelfAssessment() },
-            onSubmit = { fluency, pronunciation, confidence ->
-                viewModel.submitSelfAssessment(fluency, pronunciation, confidence)
-            }
-        )
-    }
 }
 
 /**
- * Clean, distraction-free Dashboard with Timer Duration Selector
+ * Clean, distraction-free Dashboard with Adaptive Prompt, Model Selector & Timer Selector.
  */
 @Composable
 fun DashboardScreen(
-    prompt: PracticePrompt,
-    userLevel: CefrLevel,
+    prompt: AdaptivePrompt,
+    isLoadingNewPrompt: Boolean = false,
+    selectedModelMode: GeminiModelMode = GeminiModelMode.AUTO,
     selectedPreset: TimerPreset,
     badges: List<MilestoneBadge>,
     streakDays: Int,
@@ -1014,6 +1202,7 @@ fun DashboardScreen(
     onRetryAnalysis: () -> Unit = {},
     onDismissError: () -> Unit = {},
     onNewPrompt: () -> Unit = {},
+    onSelectModelMode: (GeminiModelMode) -> Unit = {},
     onOpenGoalDialog: () -> Unit,
     onBadgeClick: (MilestoneBadge) -> Unit,
     onSelectPreset: (TimerPreset) -> Unit,
@@ -1029,14 +1218,13 @@ fun DashboardScreen(
         contentPadding = PaddingValues(top = 24.dp, bottom = 36.dp)
     ) {
         item {
-            // F8: visible error + retry when analysis fails (never silent fake scores).
             if (analysisError != null) {
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("analysis_error_card"),
                     shape = RoundedCornerShape(12.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF2F2)),
+                    colors = CardDefaults.cardColors(containerColor = WarningRedSurface),
                     border = BorderStroke(1.dp, DangerRed.copy(alpha = 0.4f))
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
@@ -1071,33 +1259,33 @@ fun DashboardScreen(
             }
 
             val themeContext = LocalContext.current
-Box(modifier = Modifier.fillMaxWidth()) {
-    Text(
-        text = "Open Speech",
-        style = MaterialTheme.typography.headlineMedium.copy(
-            fontWeight = FontWeight.Bold,
-            color = TextPrimary
-        ),
-        modifier = Modifier.align(Alignment.Center)
-    )
-    IconButton(
-        onClick = {
-            ThemeState.isDark = !ThemeState.isDark
-            themeContext.getSharedPreferences("openspeech_theme", Context.MODE_PRIVATE)
-                .edit().putBoolean("dark", ThemeState.isDark).apply()
-        },
-        modifier = Modifier.align(Alignment.CenterEnd)
-    ) {
-        Icon(
-            imageVector = if (ThemeState.isDark) Icons.Default.LightMode else Icons.Default.DarkMode,
-            contentDescription = "Toggle dark mode",
-            tint = TextPrimary
-        )
-    }
-}
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "Open Speech",
+                    style = MaterialTheme.typography.headlineMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary
+                    ),
+                    modifier = Modifier.align(Alignment.Center)
+                )
+                IconButton(
+                    onClick = {
+                        ThemeState.isDark = !ThemeState.isDark
+                        themeContext.getSharedPreferences("openspeech_theme", Context.MODE_PRIVATE)
+                            .edit().putBoolean("dark", ThemeState.isDark).apply()
+                    },
+                    modifier = Modifier.align(Alignment.CenterEnd)
+                ) {
+                    Icon(
+                        imageVector = if (ThemeState.isDark) Icons.Default.LightMode else Icons.Default.DarkMode,
+                        contentDescription = "Toggle dark mode",
+                        tint = TextPrimary
+                    )
+                }
+            }
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "Timed speaking sessions with AI fluency feedback",
+                text = "Timed speaking sessions with adaptive AI coaching",
                 style = MaterialTheme.typography.bodyMedium,
                 color = TextSecondary,
                 textAlign = TextAlign.Center
@@ -1132,14 +1320,12 @@ Box(modifier = Modifier.fillMaxWidth()) {
                             .height(34.dp)
                             .background(BorderLight)
                     )
-                    // F2: real average from the session log ("—" until the first scored session).
                     MetricColumn("Avg Pacing", if (avgWpm > 0) "$avgWpm WPM" else "—")
                 }
             }
 
             Spacer(modifier = Modifier.height(20.dp))
 
-            // Daily Speaking Goal & Progress Bar Component
             DailyGoalCard(
                 practicedMinutes = todayPracticedMinutes,
                 goalMinutes = dailyGoalMinutes,
@@ -1148,7 +1334,6 @@ Box(modifier = Modifier.fillMaxWidth()) {
 
             Spacer(modifier = Modifier.height(20.dp))
 
-            // Milestone Badges & Reward System
             MilestoneRewardsSection(
                 badges = badges,
                 onBadgeClick = onBadgeClick
@@ -1156,17 +1341,26 @@ Box(modifier = Modifier.fillMaxWidth()) {
 
             Spacer(modifier = Modifier.height(20.dp))
 
-            // Practice Duration Preset Selector (Timer Feature)
             TimerPresetSelector(
                 selectedPreset = selectedPreset,
                 onSelectPreset = onSelectPreset
             )
 
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // AI Model Mode Selector (Auto / 4 Hydrogen / 3.8 Flash)
+            ModelModeSelector(
+                selectedMode = selectedModelMode,
+                onSelectMode = onSelectModelMode
+            )
+
             Spacer(modifier = Modifier.height(20.dp))
 
-            // Today's Speaking Prompt Card
+            // Adaptive Speaking Prompt Card
             Card(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("adaptive_prompt_card"),
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = SurfaceLight),
                 border = BorderStroke(1.dp, BorderLight)
@@ -1178,7 +1372,7 @@ Box(modifier = Modifier.fillMaxWidth()) {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "SPEAKING DRILL",
+                            text = if (prompt.isAiGenerated) "AI SPEAKING DRILL" else "SPEAKING DRILL",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = BluePrimary,
@@ -1203,42 +1397,74 @@ Box(modifier = Modifier.fillMaxWidth()) {
 
                     Spacer(modifier = Modifier.height(8.dp))
 
-                    // F9: level + category chip with shuffle for a new prompt.
+                    // Framework + Difficulty 1..5 chips + New Prompt button
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = BluePrimary.copy(alpha = 0.1f)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "${prompt.category.label} • ${prompt.level.label}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = BluePrimary,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                                    .testTag("prompt_level_chip")
-                            )
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = BluePrimary.copy(alpha = 0.12f)
+                            ) {
+                                Text(
+                                    text = prompt.framework.code,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = BluePrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        .testTag("prompt_framework_chip")
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = BackgroundLight,
+                                border = BorderStroke(1.dp, BorderLight)
+                            ) {
+                                Text(
+                                    text = "Lvl ${prompt.difficulty}/5",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        .testTag("prompt_difficulty_chip")
+                                )
+                            }
                         }
                         TextButton(
                             onClick = onNewPrompt,
+                            enabled = !isLoadingNewPrompt,
                             modifier = Modifier.testTag("new_prompt_button")
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Refresh,
-                                contentDescription = "New prompt",
-                                tint = BluePrimary,
-                                modifier = Modifier.size(16.dp)
-                            )
+                            if (isLoadingNewPrompt) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = BluePrimary
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = "New prompt",
+                                    tint = BluePrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("New prompt", color = BluePrimary)
+                            Text(
+                                text = if (isLoadingNewPrompt) "Writing…" else "New prompt",
+                                color = BluePrimary
+                            )
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(4.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
 
                     Text(
                         text = "\"${prompt.text}\"",
@@ -1249,12 +1475,35 @@ Box(modifier = Modifier.fillMaxWidth()) {
                         color = TextPrimary
                     )
 
+                    Spacer(modifier = Modifier.height(8.dp))
+
                     Text(
-                        text = "Your level: ${userLevel.label} — prompts adapt to it",
+                        text = "Structure: ${prompt.framework.fullName}",
                         style = MaterialTheme.typography.labelSmall,
                         color = TextSecondary,
-                        modifier = Modifier.padding(top = 8.dp)
+                        fontWeight = FontWeight.Medium
                     )
+
+                    if (prompt.whyYouGotThis.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = BackgroundLight,
+                            border = BorderStroke(1.dp, BorderLight),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("prompt_why_line")
+                        ) {
+                            Text(
+                                text = "Why you got this: ${prompt.whyYouGotThis}",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontStyle = FontStyle.Italic
+                                ),
+                                color = TextSecondary,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
                 }
             }
 
@@ -1292,9 +1541,7 @@ Box(modifier = Modifier.fillMaxWidth()) {
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     imageVector = Icons.Default.RecordVoiceOver,
                     contentDescription = null,
@@ -1303,7 +1550,11 @@ Box(modifier = Modifier.fillMaxWidth()) {
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = if (hasRecordPermission) "Mic enabled • Gemini AI Pronunciation & Accent" else "Tap to grant mic permission for Gemini AI",
+                    text = if (hasRecordPermission) {
+                        "Mic enabled • ${selectedModelMode.shortLabel} Live Audio Coach"
+                    } else {
+                        "Tap to grant mic permission for Gemini AI"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = BluePrimary,
                     fontWeight = FontWeight.Medium
@@ -1332,7 +1583,7 @@ fun MetricColumn(label: String, value: String) {
 }
 
 /**
- * Focused Recording Screen with Dedicated Speaking Timer Component
+ * Focused Recording Screen with Framework Guide, Active Drill Reminder & Speaking Timer.
  */
 @Composable
 fun RecordingScreen(
@@ -1343,6 +1594,8 @@ fun RecordingScreen(
     amplitude: Float = 0f,
     hasRecordPermission: Boolean = true,
     redrillTarget: RedrillTarget? = null,
+    activeFramework: SpeakingFramework? = null,
+    activeDrillReminder: Pair<String, String>? = null,
     onRequestPermission: () -> Unit = {},
     onTogglePause: () -> Unit,
     onAddSeconds: (Int) -> Unit,
@@ -1350,7 +1603,6 @@ fun RecordingScreen(
     onCancelRedrill: () -> Unit = {},
     onStop: () -> Unit
 ) {
-    // F6: lifecycle-aware ticker — pauses stop the loop, leaving the screen cancels it.
     LaunchedEffect(isPaused) {
         while (!isPaused) {
             delay(1000)
@@ -1365,23 +1617,64 @@ fun RecordingScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        // Prompt Header Card
+        // Prompt Header Card + Framework Steps Cue
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(14.dp),
             colors = CardDefaults.cardColors(containerColor = SurfaceLight),
             border = BorderStroke(1.dp, BorderLight)
         ) {
-            Text(
-                text = prompt,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    fontWeight = FontWeight.Medium,
-                    lineHeight = 22.sp
-                ),
-                color = TextPrimary,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(16.dp)
-            )
+            Column(
+                modifier = Modifier.padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                if (activeFramework != null && redrillTarget == null) {
+                    Text(
+                        text = "${activeFramework.code}: ${activeFramework.fullName}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = BluePrimary
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                }
+                Text(
+                    text = prompt,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontWeight = FontWeight.Medium,
+                        lineHeight = 22.sp
+                    ),
+                    color = TextPrimary,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+
+        // Single matched drill reminder when retrying from the Spotlight card
+        if (activeDrillReminder != null && redrillTarget == null) {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("active_drill_reminder_banner"),
+                shape = RoundedCornerShape(12.dp),
+                colors = CardDefaults.cardColors(containerColor = WarningAmberSurface),
+                border = BorderStroke(1.dp, WarningAmber.copy(alpha = 0.5f))
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Text(
+                        text = "FOCUS DRILL: ${activeDrillReminder.first}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = WarningAmber
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = activeDrillReminder.second,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextPrimary,
+                        lineHeight = 17.sp
+                    )
+                }
+            }
         }
 
         // Feature 19: re-drill target banner — the one corrected sentence to say.
@@ -1430,12 +1723,11 @@ fun RecordingScreen(
             }
         }
 
-        // Microphone access notice if not granted
         if (!hasRecordPermission) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF3C7)),
+                colors = CardDefaults.cardColors(containerColor = WarningAmberSurface),
                 border = BorderStroke(1.dp, Color(0xFFFCD34D))
             ) {
                 Row(
@@ -1464,7 +1756,6 @@ fun RecordingScreen(
             }
         }
 
-        // Dedicated Speaking Timer Component
         SpeakingTimerComponent(
             totalDuration = totalDuration,
             elapsedSeconds = elapsedSeconds,
@@ -1474,7 +1765,6 @@ fun RecordingScreen(
             onStop = onStop
         )
 
-        // Bottom audio visualizer & live microphone status indicator
         Column(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -1502,7 +1792,7 @@ fun RecordingScreen(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = if (isPaused) "Recording paused • Tap resume" else "Microphone Live • Gemini AI Pronunciation & Accent",
+                    text = if (isPaused) "Recording paused • Tap resume" else "Microphone Live • Gemini Audio Analysis",
                     style = MaterialTheme.typography.labelSmall,
                     color = TextSecondary
                 )
@@ -1511,16 +1801,10 @@ fun RecordingScreen(
     }
 }
 
-/**
- * Calm Analyzing Screen. Passive by design (F1): the ViewModel owns the
- * analysis job and drives Analyzing → Result, so this screen never fires
- * callbacks or timers that could trigger a second analysis.
- */
 @Composable
 fun AnalyzingScreen(
     stepMessage: String = "Analyzing your speech with Gemini AI..."
 ) {
-
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1550,7 +1834,7 @@ fun AnalyzingScreen(
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "Gemini AI is evaluating pronunciation phonemes, syllable stress, intonation & accent clarity",
+            text = "Evaluating fillers, pauses, framework steps, rewrites & preparing your next question",
             style = MaterialTheme.typography.bodySmall,
             color = TextSecondary,
             textAlign = TextAlign.Center
@@ -1559,7 +1843,8 @@ fun AnalyzingScreen(
 }
 
 /**
- * Clear, structured Results Screen displaying Practice Duration and Transcripts
+ * Live Results Screen displaying immediate Spotlight feedback, How to Improve card,
+ * Pronunciation diagnostics, Transcript, and Fix & Re-Say micro-drills.
  */
 @Composable
 fun ResultScreen(
@@ -1570,7 +1855,6 @@ fun ResultScreen(
     recentBadge: MilestoneBadge? = null,
     audioFile: File? = null,
     previousAttempt: SessionEntity? = null,
-    selfAssessment: SelfAssessmentData? = null,
     redrillBaseline: SpeechMetrics? = null,
     redrillAttempt: Int = 0,
     redrillCounts: Map<Int, Int> = emptyMap(),
@@ -1609,14 +1893,13 @@ fun ResultScreen(
 
             Spacer(modifier = Modifier.height(18.dp))
 
-            // F3: demo-mode banner — zero scores are never shown as a real evaluation.
             if (!metrics.isRealAiGenerated) {
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("demo_mode_banner"),
                     shape = RoundedCornerShape(12.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF3C7)),
+                    colors = CardDefaults.cardColors(containerColor = WarningAmberSurface),
                     border = BorderStroke(1.dp, WarningAmber.copy(alpha = 0.5f))
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
@@ -1668,7 +1951,7 @@ fun ResultScreen(
                     }
                     val targetStr = if (metrics.targetDurationSeconds > 0) "${metrics.targetDurationSeconds}s target" else "open drill"
                     Text(
-                        text = "${metrics.durationSeconds}s (${targetStr})",
+                        text = "${metrics.durationSeconds}s ($targetStr)",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Bold,
                         color = BluePrimary
@@ -1676,7 +1959,6 @@ fun ResultScreen(
                 }
             }
 
-            // Feature 1: Audio Playback of Recorded Speech (Schmidt 1990 Noticing principle)
             if (audioFile != null && audioFile.exists()) {
                 Spacer(modifier = Modifier.height(10.dp))
                 AudioPlaybackCard(audioFile = audioFile)
@@ -1725,7 +2007,6 @@ fun ResultScreen(
                 }
             }
 
-            // Milestone Reward Celebration Banner
             if (recentBadge != null) {
                 Spacer(modifier = Modifier.height(14.dp))
                 MilestoneRewardBanner(
@@ -1734,18 +2015,6 @@ fun ResultScreen(
                 )
             }
 
-            // Feature 12: Self-Assessment Calibration Card (Dörnyei 2005)
-            if (selfAssessment != null) {
-                Spacer(modifier = Modifier.height(14.dp))
-                SelfAssessmentCalibrationCard(
-                    selfFluency = selfAssessment.fluency,
-                    selfPronunciation = selfAssessment.pronunciation,
-                    selfConfidence = selfAssessment.confidence,
-                    aiScore = metrics.score
-                )
-            }
-
-            // Feature 11: Task Repetition Re-Attempt Comparison (Zhang 2023)
             if (previousAttempt != null) {
                 Spacer(modifier = Modifier.height(14.dp))
                 ImprovementComparisonCard(
@@ -1793,7 +2062,6 @@ fun ResultScreen(
                         fontWeight = FontWeight.Medium,
                         color = TextSecondary
                     )
-                    // F5: model-graded justification when available.
                     if (metrics.cefrJustification.isNotBlank()) {
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
@@ -1805,19 +2073,6 @@ fun ResultScreen(
                     }
                 }
             }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // Dedicated Gemini AI Pronunciation & Accent Card
-            PronunciationAccentCard(
-                pronunciationScore = metrics.pronunciationScore,
-                accentScore = metrics.accentClarityScore,
-                detectedAccent = metrics.detectedAccentProfile,
-                pronunciationFeedback = metrics.pronunciationFeedback,
-                accentFeedback = metrics.accentFeedback,
-                phoneticTips = metrics.phoneticTips,
-                isRealAiGenerated = metrics.isRealAiGenerated
-            )
 
             Spacer(modifier = Modifier.height(14.dp))
 
@@ -1849,7 +2104,7 @@ fun ResultScreen(
                 CleanMetricCard(
                     label = "Filler Words",
                     value = "${metrics.fillers}",
-                    unit = "um / uh",
+                    unit = metrics.fillerBreakdown.ifBlank { "um / like / actually" },
                     modifier = Modifier.weight(1f)
                 )
                 CleanMetricCard(
@@ -1860,9 +2115,46 @@ fun ResultScreen(
                 )
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
-            // Speech Audio Transcription Card (gemini-3.5-transcribe)
+            // Live Performance Spotlight + 3-Layer "How to Improve" Card
+            val effectiveBetterVersions = if (
+                metrics.betterVersions.natural.isNotBlank() ||
+                metrics.betterVersions.polished.isNotBlank()
+            ) {
+                metrics.betterVersions
+            } else {
+                BetterVersions(natural = metrics.improvedVersion)
+            }
+            HowToImproveCard(
+                spotlight = metrics.spotlight,
+                frameworkCheck = metrics.frameworkCheck,
+                extraMetrics = metrics.extraMetrics,
+                directFixes = metrics.directFixes,
+                betterVersions = effectiveBetterVersions,
+                wordUpgrades = metrics.wordUpgrades,
+                fillerBreakdown = metrics.fillerBreakdown,
+                modelUsed = metrics.modelUsed,
+                onPracticeAgain = onRetryPrompt,
+                onShare = onShare
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Dedicated Gemini AI Pronunciation & Accent Card
+            PronunciationAccentCard(
+                pronunciationScore = metrics.pronunciationScore,
+                accentScore = metrics.accentClarityScore,
+                detectedAccent = metrics.detectedAccentProfile,
+                pronunciationFeedback = metrics.pronunciationFeedback,
+                accentFeedback = metrics.accentFeedback,
+                phoneticTips = metrics.phoneticTips,
+                isRealAiGenerated = metrics.isRealAiGenerated
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Speech Audio Transcription Card
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
@@ -1891,7 +2183,7 @@ fun ResultScreen(
                             )
                         }
                         Text(
-                            text = "gemini-3.5-transcribe",
+                            text = metrics.modelUsed.ifBlank { "Gemini Audio" },
                             style = MaterialTheme.typography.labelSmall,
                             color = TextSecondary
                         )
@@ -1911,59 +2203,6 @@ fun ResultScreen(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-                        // A polished version of what the learner said, plus word upgrades.
-            if (metrics.improvedVersion.isNotBlank()) {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = SurfaceLight),
-                    border = BorderStroke(1.dp, SuccessGreen.copy(alpha = 0.5f))
-                ) {
-                    Column(modifier = Modifier.padding(18.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Default.AutoAwesome,
-                                contentDescription = null,
-                                tint = SuccessGreen,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "A better way to say it",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = TextPrimary
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = "\"${metrics.improvedVersion}\"",
-                            style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
-                            color = TextPrimary
-                        )
-                        if (metrics.wordUpgrades.isNotEmpty()) {
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Text(
-                                text = "Word upgrades",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = TextSecondary
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            metrics.wordUpgrades.forEach { upgrade ->
-                                Text(
-                                    text = "• ${upgrade.original}  →  ${upgrade.better}",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = TextPrimary,
-                                    modifier = Modifier.padding(vertical = 2.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(14.dp))
-            }
-            
             // Feature 19: re-drill result banner — deltas vs the parent attempt.
             if (redrillBaseline != null && redrillAttempt > 0) {
                 RedrillResultBanner(
@@ -2021,7 +2260,7 @@ fun ResultScreen(
             ) {
                 Column(modifier = Modifier.padding(18.dp)) {
                     Text(
-                        text = "Feedback & Recommendations",
+                        text = "Additional Coaching Notes",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = TextPrimary
@@ -2049,8 +2288,7 @@ fun ResultScreen(
 
             Spacer(modifier = Modifier.height(28.dp))
 
-            // Action Buttons
-            // Feature 11: Primary Action — Retry This Prompt (Zhang 2023 task repetition)
+            // Primary Action — Retry This Prompt (carries Spotlight drill into RecordingScreen)
             Button(
                 onClick = {
                     hapticHelper.onStartSession()
@@ -2070,7 +2308,6 @@ fun ResultScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Secondary Action Row: New Prompt & Share Result (Feature 18)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -2130,10 +2367,6 @@ fun ResultScreen(
     }
 }
 
-/**
- * F10: one-time first-run onboarding. Explains microphone use, demo vs AI mode,
- * and the daily goal — shown once, persisted via DataStore.
- */
 @Composable
 fun OnboardingDialog(
     onContinue: () -> Unit
@@ -2166,7 +2399,7 @@ fun OnboardingDialog(
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "• Tap the mic to start a timed speaking drill. Your audio is sent to Gemini AI for pronunciation and fluency feedback.\n\n• Without an API key the app runs in Demo mode with placeholder scores — add GEMINI_API_KEY in .env for real scoring.\n\n• Set a daily goal to build a streak. Progress is saved on this device.",
+                    text = "• Tap the mic to start a timed speaking drill. Your audio is analyzed directly by Gemini AI.\n\n• Each session gives you live spotlight coaching, phrasing fixes with simple English meanings, and prepares your next adaptive question automatically.\n\n• Progress and streaks are saved locally on this device.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary,
                     lineHeight = 20.sp
@@ -2189,7 +2422,8 @@ fun OnboardingDialog(
 }
 
 @Composable
-fun CleanMetricCard(    label: String,
+fun CleanMetricCard(
+    label: String,
     value: String,
     unit: String,
     modifier: Modifier = Modifier
@@ -2222,7 +2456,8 @@ fun CleanMetricCard(    label: String,
             Text(
                 text = unit,
                 style = MaterialTheme.typography.labelSmall,
-                color = TextMuted
+                color = TextMuted,
+                textAlign = TextAlign.Center
             )
         }
     }
