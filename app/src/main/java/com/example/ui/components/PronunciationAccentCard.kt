@@ -91,7 +91,7 @@ fun PronunciationAccentCard(
                             color = TextPrimary
                         )
                         Text(
-                            text = if (isRealAiGenerated) "Powered by Gemini 2.5 Audio" else "Gemini Acoustic Diagnostic",
+                            text = if (isRealAiGenerated) "Powered by Gemini 3.5 Flash-Lite" else "Gemini Acoustic Diagnostic",
                             style = MaterialTheme.typography.labelSmall,
                             color = BluePrimary,
                             fontWeight = FontWeight.Medium

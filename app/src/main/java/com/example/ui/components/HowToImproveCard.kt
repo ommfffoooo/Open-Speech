@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.CheckCircle
@@ -70,21 +69,15 @@ import com.example.ui.theme.BorderLight
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.SuccessGreen
 import com.example.ui.theme.SurfaceLight
-import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.WarningAmber
 import com.example.ui.theme.WarningAmberSurface
 import com.example.ui.theme.WarningRedSurface
 import com.example.util.rememberHapticHelper
-import com.example.util.rememberTtsHelper
 
 private val BRACKET_MEANING_REGEX = Regex("\\([^()]+\\)")
 
-/**
- * Renders text while visually distinguishing inline simple-English definitions in brackets,
- * e.g. `fatigue (extreme tiredness)`, so learners can scan naturally without losing flow.
- */
 @Composable
 private fun rememberHighlightedBracketText(raw: String): AnnotatedString {
     val meaningColor = BluePrimary
@@ -113,14 +106,6 @@ private fun rememberHighlightedBracketText(raw: String): AnnotatedString {
     }
 }
 
-/**
- * Post-speech "How to improve" coaching card combining:
- * 1. Live Spotlight (What Held Up + #1 Focus Fix + single matched drill + Next Goal)
- * 2. Framework Structure Check (covered vs. missed steps) & 4 Extra Speech Metrics
- * 3. Layer 1: "What you should have said" (Direct Fixes)
- * 4. Layer 2: "Better Versions" (Natural / Everyday & Polished / Strong) with inline meanings & TTS
- * 5. Practice Again & Share action buttons
- */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HowToImproveCard(
@@ -149,7 +134,6 @@ fun HowToImproveCard(
     }
 
     val hapticHelper = rememberHapticHelper()
-    val ttsHelper = rememberTtsHelper()
     var selectedVersionTab by remember(betterVersions) { mutableIntStateOf(0) }
 
     Card(
@@ -207,7 +191,7 @@ fun HowToImproveCard(
                 }
             }
 
-            // 1. Live Performance Spotlight: What Held Up + #1 Focus Fix + Matched Drill
+            // 1. Live Performance Spotlight
             if (hasSpotlight) {
                 Spacer(modifier = Modifier.height(14.dp))
 
@@ -253,7 +237,6 @@ fun HowToImproveCard(
                     Spacer(modifier = Modifier.height(10.dp))
                 }
 
-                // #1 Focus Fix + Single Matched Micro-Drill
                 val hasIssue = spotlight.primaryIssue != FocusIssueType.NONE
                 val focusSurface = if (hasIssue) WarningAmberSurface else BackgroundLight
                 val focusAccent = if (hasIssue) WarningAmber else BluePrimary
@@ -379,7 +362,7 @@ fun HowToImproveCard(
                 }
             }
 
-            // 2. Framework Structure Check (STAR / PREP / PPF / SPS)
+            // 2. Framework Structure Check
             if (hasFramework) {
                 Spacer(modifier = Modifier.height(14.dp))
                 HorizontalDivider(color = BorderLight)
@@ -426,7 +409,7 @@ fun HowToImproveCard(
                 }
             }
 
-            // 3. Extra 4 Delivery Metrics (Answer-first, Signposting, Filler-to-pause, Conciseness)
+            // 3. Delivery Checks
             if (hasExtraMetrics) {
                 Spacer(modifier = Modifier.height(14.dp))
                 HorizontalDivider(color = BorderLight)
@@ -483,7 +466,7 @@ fun HowToImproveCard(
                 }
             }
 
-            // 4. Layer 1: What You Should Have Said (Direct Fixes)
+            // 4. What You Should Have Said
             if (directFixes.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(16.dp))
                 HorizontalDivider(color = BorderLight)
@@ -545,7 +528,7 @@ fun HowToImproveCard(
                 }
             }
 
-            // 5. Layer 2: Better Versions (Natural / Everyday vs. Polished / Strong)
+            // 5. Better Versions of Your Answer (without 1.0x / 0.7x sound buttons)
             if (hasBetterVersions) {
                 Spacer(modifier = Modifier.height(16.dp))
                 HorizontalDivider(color = BorderLight)
@@ -565,7 +548,6 @@ fun HowToImproveCard(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                // 2-Tier Segmented Selector
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -601,10 +583,6 @@ fun HowToImproveCard(
                 } else {
                     betterVersions.polished.ifBlank { betterVersions.natural }
                 }
-                // Strip parenthetical definitions when reading aloud via TTS for natural shadowing.
-                val spokenTextForTts = remember(activeVersionText) {
-                    activeVersionText.replace(BRACKET_MEANING_REGEX, "").replace(Regex("\\s+"), " ").trim()
-                }
 
                 Surface(
                     modifier = Modifier
@@ -620,62 +598,6 @@ fun HowToImproveCard(
                             style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
                             color = TextPrimary
                         )
-
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = {
-                                    hapticHelper.onToggleOrAdjust()
-                                    ttsHelper.speak(spokenTextForTts, isSlow = false)
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(36.dp)
-                                    .testTag("better_version_tts_normal"),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                shape = RoundedCornerShape(8.dp),
-                                border = BorderStroke(1.dp, BluePrimary.copy(alpha = 0.4f))
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.VolumeUp,
-                                    contentDescription = "Listen to better version",
-                                    tint = BluePrimary,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "Listen 1.0x",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = BluePrimary
-                                )
-                            }
-
-                            OutlinedButton(
-                                onClick = {
-                                    hapticHelper.onToggleOrAdjust()
-                                    ttsHelper.speak(spokenTextForTts, isSlow = true)
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(36.dp)
-                                    .testTag("better_version_tts_slow"),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                shape = RoundedCornerShape(8.dp),
-                                border = BorderStroke(1.dp, BorderLight)
-                            ) {
-                                Text(
-                                    text = "Shadow 0.7x",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = TextSecondary
-                                )
-                            }
-                        }
                     }
                 }
 
@@ -711,7 +633,7 @@ fun HowToImproveCard(
                 }
             }
 
-            // 6. Card Actions: Practice Again (with matched drill) & Share
+            // 6. Card Actions
             Spacer(modifier = Modifier.height(16.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),

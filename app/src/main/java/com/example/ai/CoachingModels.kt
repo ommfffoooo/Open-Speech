@@ -53,91 +53,35 @@ enum class TopicBucket(val label: String) {
     }
 }
 
-/**
- * User-selectable Gemini model mode.
- * Both concrete models support native audio input on the Gemini API Free Tier.
- * - AUTO adapts by task difficulty and falls back between the two models on HTTP 429.
- * - Manual options pin the chosen model first with the other as fallback.
- */
+/** Single fast free-tier Gemini model used for both audio coaching and prompt generation. */
 enum class GeminiModelMode(
     val modelId: String,
     val shortLabel: String,
     val description: String
 ) {
-    AUTO(
-        modelId = "auto",
-        shortLabel = "Auto",
-        description = "Adapts to task & free quota"
-    ),
-    HYDROGEN(
-        modelId = "gemini-4-hydrogen",
-        shortLabel = "4 Hydrogen",
-        description = "Deepest coaching & rewrites"
-    ),
-    FLASH_3_8(
-        modelId = "gemini-3.8-flash",
-        shortLabel = "3.8 Flash",
-        description = "Faster • balanced audio"
-    ),
     FLASH_LITE_3_5(
         modelId = "gemini-3.5-flash-lite",
-        shortLabel = "3.5 Lite",
-        description = "Fastest • lightest coaching"
+        shortLabel = "3.5 Flash-Lite",
+        description = "Fast audio & prompt coaching"
     );
 
     companion object {
-        fun fromName(raw: String?): GeminiModelMode =
-            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: AUTO
+        fun fromName(raw: String?): GeminiModelMode = FLASH_LITE_3_5
     }
 }
 
-/** Picks the ordered model chain to try based on user mode and task requirement. */
 object ModelRouter {
+    const val DEFAULT_MODEL_ID = "gemini-3.5-flash-lite"
+
     fun resolveModelChain(
-        mode: GeminiModelMode,
-        difficulty: Int,
+        mode: GeminiModelMode = GeminiModelMode.FLASH_LITE_3_5,
+        difficulty: Int = 2,
         isRedrill: Boolean = false,
         isTextOnlyPromptRefresh: Boolean = false
-    ): List<String> {
-        return when (mode) {
-            GeminiModelMode.AUTO -> when {
-                // "New prompt" refresh is text-only: use the fastest model first.
-                isTextOnlyPromptRefresh -> listOf(
-                    GeminiModelMode.FLASH_LITE_3_5.modelId,
-                    GeminiModelMode.FLASH_3_8.modelId
-                )
-                // Re-drills & levels 1-3: 3.8 Flash first.
-                isRedrill || difficulty < 4 -> listOf(
-                    GeminiModelMode.FLASH_3_8.modelId,
-                    GeminiModelMode.HYDROGEN.modelId
-                )
-                // Hard prompts (levels 4-5): Hydrogen first.
-                else -> listOf(
-                    GeminiModelMode.HYDROGEN.modelId,
-                    GeminiModelMode.FLASH_3_8.modelId
-                )
-            }
-            GeminiModelMode.HYDROGEN -> listOf(
-                GeminiModelMode.HYDROGEN.modelId,
-                GeminiModelMode.FLASH_3_8.modelId
-            )
-            GeminiModelMode.FLASH_3_8 -> listOf(
-                GeminiModelMode.FLASH_3_8.modelId,
-                GeminiModelMode.HYDROGEN.modelId
-            )
-            GeminiModelMode.FLASH_LITE_3_5 -> listOf(
-                GeminiModelMode.FLASH_LITE_3_5.modelId,
-                GeminiModelMode.FLASH_3_8.modelId
-            )
-        }
-    }
+    ): List<String> = listOf(DEFAULT_MODEL_ID)
 }
 
-/**
- * One active speaking prompt—either AI-written by Gemini or wrapped from
- * [PromptLibrary] when offline/timed out. Persisted on-device so the app
- * opens directly on the next prepared question.
- */
+/** AI-written speaking prompt persisted on-device so the app opens directly on the next question. */
 data class AdaptivePrompt(
     val id: String,
     val text: String,
@@ -145,7 +89,7 @@ data class AdaptivePrompt(
     val difficulty: Int,
     val whyYouGotThis: String,
     val topicBucket: TopicBucket,
-    val isAiGenerated: Boolean
+    val isAiGenerated: Boolean = true
 ) {
     fun toJsonString(): String = JSONObject()
         .put("id", id)
@@ -175,33 +119,9 @@ data class AdaptivePrompt(
                 )
             }.getOrNull()
         }
-
-        /** Wraps one of the 54 fixed prompts from [PromptLibrary] as offline/timeout fallback. */
-        fun fromLibraryFallback(
-            prompt: PracticePrompt,
-            framework: SpeakingFramework,
-            difficulty: Int,
-            topicBucket: TopicBucket,
-            why: String = "Offline fallback from your practice library."
-        ): AdaptivePrompt = AdaptivePrompt(
-            id = prompt.id,
-            text = prompt.text,
-            framework = framework,
-            difficulty = difficulty.coerceIn(1, 5),
-            whyYouGotThis = why,
-            topicBucket = topicBucket,
-            isAiGenerated = false
-        )
     }
 }
 
-/**
- * Pure adaptive scheduling rules (unit-testable, zero Android dependencies):
- * - Difficulty (1..5): +1 after 3 consecutive strong sessions, -1 after 1 rough session.
- * - Frameworks: rotates across STAR/PREP/PPF/SPS, leaning toward missed steps while
- *   never repeating the immediately previous framework.
- * - Topic buckets: cycles strictly across the 4 buckets.
- */
 object AdaptiveEngine {
 
     fun difficultyDescription(level: Int): String = when (level.coerceIn(1, 5)) {
@@ -212,11 +132,6 @@ object AdaptiveEngine {
         else -> "debates and hypotheticals"
     }
 
-    /**
-     * Computes updated `(newDifficulty, newStrongStreak)` after a completed real session.
-     * - Strong session: score >= 82, accuracy >= 88, fillers <= 2, missedSteps == 0
-     * - Rough session:  score < 68 or accuracy < 78 or fillers >= 6 or missedSteps >= 2
-     */
     fun updateDifficulty(
         currentDifficulty: Int,
         strongStreak: Int,
@@ -233,22 +148,12 @@ object AdaptiveEngine {
             isRough -> (level - 1).coerceAtLeast(1) to 0
             isStrong -> {
                 val nextStreak = strongStreak + 1
-                if (nextStreak >= 3) {
-                    (level + 1).coerceAtMost(5) to 0
-                } else {
-                    level to nextStreak
-                }
+                if (nextStreak >= 3) (level + 1).coerceAtMost(5) to 0 else level to nextStreak
             }
             else -> level to 0
         }
     }
 
-    /**
-     * Picks the next framework so no single one dominates:
-     * 1. Excludes the framework just practiced (prevents back-to-back repeats).
-     * 2. Leans toward whichever remaining framework had the most missed steps recently.
-     * 3. Ties break by least-recently-used order so all 4 frameworks rotate evenly.
-     */
     fun pickNextFramework(
         recentFrameworksNewestFirst: List<String>,
         missedCountByFramework: Map<SpeakingFramework, Int>
@@ -276,7 +181,6 @@ object AdaptiveEngine {
         } ?: SpeakingFramework.PREP
     }
 
-    /** Cycles strictly across the 4 topic buckets. Returns `(nextBucket, newIndex)`. */
     fun nextTopicBucket(lastBucketIndex: Int): Pair<TopicBucket, Int> {
         val buckets = TopicBucket.entries
         val nextIndex = (lastBucketIndex + 1).mod(buckets.size)
