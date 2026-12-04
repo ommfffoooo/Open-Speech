@@ -78,6 +78,11 @@ enum class GeminiModelMode(
         modelId = "gemini-3.8-flash",
         shortLabel = "3.8 Flash",
         description = "Faster • balanced audio"
+    ),
+    FLASH_LITE_3_5(
+        modelId = "gemini-3.5-flash-lite",
+        shortLabel = "3.5 Lite",
+        description = "Fastest • lightest coaching"
     );
 
     companion object {
@@ -96,12 +101,17 @@ object ModelRouter {
     ): List<String> {
         return when (mode) {
             GeminiModelMode.AUTO -> when {
-                // Lightweight tasks (prompt refresh, 30s re-drills) & levels 1-3: 3.8 Flash first.
-                isTextOnlyPromptRefresh || isRedrill || difficulty < 4 -> listOf(
+                // "New prompt" refresh is text-only: use the fastest model first.
+                isTextOnlyPromptRefresh -> listOf(
+                    GeminiModelMode.FLASH_LITE_3_5.modelId,
+                    GeminiModelMode.FLASH_3_8.modelId
+                )
+                // Re-drills & levels 1-3: 3.8 Flash first.
+                isRedrill || difficulty < 4 -> listOf(
                     GeminiModelMode.FLASH_3_8.modelId,
                     GeminiModelMode.HYDROGEN.modelId
                 )
-                // Hard analysis / debate prompts (levels 4-5): Hydrogen first, fall back to 3.8 Flash on 429.
+                // Hard prompts (levels 4-5): Hydrogen first.
                 else -> listOf(
                     GeminiModelMode.HYDROGEN.modelId,
                     GeminiModelMode.FLASH_3_8.modelId
@@ -114,6 +124,10 @@ object ModelRouter {
             GeminiModelMode.FLASH_3_8 -> listOf(
                 GeminiModelMode.FLASH_3_8.modelId,
                 GeminiModelMode.HYDROGEN.modelId
+            )
+            GeminiModelMode.FLASH_LITE_3_5 -> listOf(
+                GeminiModelMode.FLASH_LITE_3_5.modelId,
+                GeminiModelMode.FLASH_3_8.modelId
             )
         }
     }

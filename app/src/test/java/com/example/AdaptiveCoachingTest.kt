@@ -68,6 +68,14 @@ class AdaptiveCoachingTest {
 
         val manual = ModelRouter.resolveModelChain(GeminiModelMode.HYDROGEN, difficulty = 1)
         assertEquals(listOf("gemini-4-hydrogen", "gemini-3.8-flash"), manual)
+
+        val lite = ModelRouter.resolveModelChain(GeminiModelMode.FLASH_LITE_3_5, difficulty = 1)
+        assertEquals(listOf("gemini-3.5-flash-lite", "gemini-3.8-flash"), lite)
+
+        val refresh = ModelRouter.resolveModelChain(
+            GeminiModelMode.AUTO, difficulty = 2, isTextOnlyPromptRefresh = true
+        )
+        assertEquals(listOf("gemini-3.5-flash-lite", "gemini-3.8-flash"), refresh)
     }
 
     @Test

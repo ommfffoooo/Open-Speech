@@ -208,7 +208,8 @@ class GeminiPronunciationService {
             .put("responseMimeType", "application/json")
             .put("responseSchema", buildAnalysisResponseSchema())
             .put("temperature", 0.4)
-            .put("maxOutputTokens", 8192)
+            .put("maxOutputTokens", 12288)
+            .put("thinkingConfig", JSONObject().put("thinkingLevel", "low"))
 
         val rootRequest = JSONObject()
             .put("contents", JSONArray().put(JSONObject().put("parts", partsArray)))
@@ -296,7 +297,8 @@ class GeminiPronunciationService {
                         .put("responseMimeType", "application/json")
                         .put("responseSchema", buildNextQuestionSchema())
                         .put("temperature", 0.7)
-                        .put("maxOutputTokens", 512)
+                        .put("maxOutputTokens", 1024)
+                        .put("thinkingConfig", JSONObject().put("thinkingLevel", "low"))
                 )
 
             val modelChain = ModelRouter.resolveModelChain(
@@ -312,7 +314,8 @@ class GeminiPronunciationService {
             val (text, _) = executeWithModelFallback(
                 requestJson = body.toString(),
                 modelChain = modelChain,
-                client = fastClient
+                client = fastClient,
+                maxRounds = 1
             )
 
             val clean = stripCodeFences(text)
@@ -389,11 +392,10 @@ class GeminiPronunciationService {
         requestJson: String,
         modelChain: List<String>,
         client: OkHttpClient,
-        maxRounds: Int = 3
+        maxRounds: Int = 2
     ): Pair<String, String> {
         val apiKey = BuildConfig.GEMINI_API_KEY
         val errors = mutableListOf<String>()
-        val roundDelaysMs = longArrayOf(3000L, 6000L, 10000L)
 
         for (round in 0 until maxRounds) {
             for ((index, modelId) in modelChain.withIndex()) {
@@ -458,15 +460,17 @@ class GeminiPronunciationService {
                         throw AnalysisException("Could not reach Gemini (${e.message}). Tap Retry.")
                     }
                 }
-
-                delay(roundDelaysMs[round.coerceAtMost(roundDelaysMs.lastIndex)])
+                // No delay here: if one model fails, try the next one immediately.
             }
+            // Short pause only between full rounds.
+            if (round < maxRounds - 1) delay(1500L)
         }
 
         throw AnalysisException(
             "Could not complete Gemini analysis (${errors.takeLast(2).joinToString(" | ")}). Tap Retry."
         )
     }
+
     private fun buildAnalysisPrompt(
         referencePrompt: String,
         elapsedSeconds: Int,
