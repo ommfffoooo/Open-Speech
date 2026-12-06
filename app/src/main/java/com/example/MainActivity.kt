@@ -128,7 +128,8 @@ data class SpeechMetrics(
     val frameworkCheck: FrameworkCheck = FrameworkCheck(),
     val extraMetrics: ExtraSpeechMetrics = ExtraSpeechMetrics(),
     val spotlight: SpotlightFeedback = SpotlightFeedback(),
-    val modelUsed: String = ""
+    val modelUsed: String = "",
+    val grammarFixedPassage: String = ""
 )
 
 class SpeechViewModel(application: Application) : AndroidViewModel(application) {
@@ -545,7 +546,7 @@ class SpeechViewModel(application: Application) : AndroidViewModel(application) 
 
             setLoadingStep("Sending live audio to Gemini 3.5 Flash-Lite...")
             delay(300)
-            setLoadingStep("Analyzing fillers, structure, phrasing & preparing your next question...")
+            setLoadingStep("Analyzing fillers, grammar, structure & preparing your next question...")
 
             val elapsed = _elapsedSeconds.value.coerceAtLeast(10)
             val target = _totalTargetSeconds.value
@@ -606,7 +607,8 @@ class SpeechViewModel(application: Application) : AndroidViewModel(application) 
                     frameworkCheck = feedbackResult.frameworkCheck,
                     extraMetrics = feedbackResult.extraMetrics,
                     spotlight = feedbackResult.spotlight,
-                    modelUsed = feedbackResult.modelUsed
+                    modelUsed = feedbackResult.modelUsed,
+                    grammarFixedPassage = feedbackResult.grammarFixedPassage
                 )
 
                 val prev = sessionDao.getPreviousSessionForPrompt(prompt.id)
@@ -1599,7 +1601,7 @@ fun AnalyzingScreen(
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "Evaluating fillers, pauses, framework steps, rewrites & preparing your next question",
+            text = "Evaluating fillers, grammar, framework steps, rewrites & preparing your next question",
             style = MaterialTheme.typography.bodySmall,
             color = TextSecondary,
             textAlign = TextAlign.Center
@@ -1674,168 +1676,19 @@ fun ResultScreen(
                         )
                     }
                 }
-                Spacer(modifier = Modifier.height(10.dp))
-            }
-
-            // Duration Tracked
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = SurfaceLight),
-                border = BorderStroke(1.dp, BorderLight)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Outlined.Timer,
-                            contentDescription = null,
-                            tint = BluePrimary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Duration Tracked:",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                            color = TextPrimary
-                        )
-                    }
-                    val targetStr = if (metrics.targetDurationSeconds > 0) "${metrics.targetDurationSeconds}s target" else "open drill"
-                    Text(
-                        text = "${metrics.durationSeconds}s ($targetStr)",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = BluePrimary
-                    )
-                }
-            }
-
-            if (audioFile != null && audioFile.exists()) {
-                Spacer(modifier = Modifier.height(10.dp))
-                AudioPlaybackCard(audioFile = audioFile)
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Speech Transcription Card
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = SurfaceLight),
-                border = BorderStroke(1.dp, BorderLight)
-            ) {
-                Column(modifier = Modifier.padding(18.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Outlined.Article,
-                                contentDescription = null,
-                                tint = BluePrimary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Speech Transcription",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = TextPrimary
-                            )
-                        }
-                        Text(
-                            text = metrics.modelUsed.ifBlank { "gemini-3.5-flash-lite" },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TextSecondary
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    Text(
-                        text = "\"${metrics.transcription}\"",
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            lineHeight = 22.sp
-                        ),
-                        color = TextPrimary
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Daily Goal Progress Snippet
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("result_daily_goal_card"),
-                shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = SurfaceLight),
-                border = BorderStroke(1.dp, BorderLight)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.TrackChanges,
-                            contentDescription = null,
-                            tint = if (todayPracticedMinutes >= dailyGoalMinutes) SuccessGreen else BluePrimary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Daily Goal:",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                            color = TextPrimary
-                        )
-                    }
-                    val pct = if (dailyGoalMinutes > 0) ((todayPracticedMinutes.toFloat() / dailyGoalMinutes.toFloat()) * 100).toInt() else 0
-                    Text(
-                        text = "$todayPracticedMinutes / ${dailyGoalMinutes} min ($pct%)",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = if (todayPracticedMinutes >= dailyGoalMinutes) SuccessGreen else BluePrimary
-                    )
-                }
-            }
-
-            if (recentBadge != null) {
                 Spacer(modifier = Modifier.height(14.dp))
+            }
+
+            // 1. Milestone Unlocked Banner (at the top)
+            if (recentBadge != null) {
                 MilestoneRewardBanner(
                     badge = recentBadge,
                     onClick = { onBadgeClick(recentBadge) }
                 )
-            }
-
-            if (previousAttempt != null) {
                 Spacer(modifier = Modifier.height(14.dp))
-                ImprovementComparisonCard(
-                    currentScore = metrics.score,
-                    currentWpm = metrics.wpm,
-                    currentFillers = metrics.fillers,
-                    currentPauses = metrics.pauses,
-                    currentAccuracy = metrics.accuracy,
-                    previousSession = previousAttempt
-                )
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // Overall Score Card
+            // 2. Fluency Score Card
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
@@ -1882,7 +1735,7 @@ fun ResultScreen(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // 4 Metric Blocks
+            // 3. 4 Metric Blocks: Speech Rate, Pauses, Filler Words, Accuracy
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -1923,7 +1776,118 @@ fun ResultScreen(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // How to Improve Card (with Spotlight, Structure Check, Delivery Checks, Direct Fixes, Better Versions without 1x/0.7x buttons)
+            // 4. Speech Transcription Card
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = SurfaceLight),
+                border = BorderStroke(1.dp, BorderLight)
+            ) {
+                Column(modifier = Modifier.padding(18.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.Article,
+                                contentDescription = null,
+                                tint = BluePrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Speech Transcription",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = TextPrimary
+                            )
+                        }
+                        Text(
+                            text = metrics.modelUsed.ifBlank { "gemini-3.5-flash-lite" },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Text(
+                        text = "\"${metrics.transcription}\"",
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            lineHeight = 22.sp
+                        ),
+                        color = TextPrimary
+                    )
+                }
+            }
+
+            // 5. Listen to Your Recording
+            if (audioFile != null && audioFile.exists()) {
+                Spacer(modifier = Modifier.height(14.dp))
+                AudioPlaybackCard(audioFile = audioFile)
+            }
+
+            // 6. Grammar-Fixed Passage (fixes only grammar & fillers in user's exact passage)
+            if (metrics.grammarFixedPassage.isNotBlank()) {
+                Spacer(modifier = Modifier.height(14.dp))
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("grammar_fixed_passage_card"),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = SurfaceLight),
+                    border = BorderStroke(1.5.dp, SuccessGreen.copy(alpha = 0.4f))
+                ) {
+                    Column(modifier = Modifier.padding(18.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(SuccessGreen.copy(alpha = 0.12f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Spellcheck,
+                                    contentDescription = null,
+                                    tint = SuccessGreen,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text(
+                                    text = "Grammar-Fixed Passage",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = "Your exact speech with grammar & fillers fixed",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        Text(
+                            text = "\"${metrics.grammarFixedPassage}\"",
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                lineHeight = 22.sp
+                            ),
+                            color = TextPrimary
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // 7. How to Improve (Spotlight, Structure Check, Delivery Checks, What You Should Have Said, Better Versions)
             val effectiveBetterVersions = if (
                 metrics.betterVersions.natural.isNotBlank() ||
                 metrics.betterVersions.polished.isNotBlank()
@@ -1947,7 +1911,7 @@ fun ResultScreen(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Pronunciation & Accent Card
+            // 8. Pronunciation & Accent Card
             PronunciationAccentCard(
                 pronunciationScore = metrics.pronunciationScore,
                 accentScore = metrics.accentClarityScore,
@@ -1958,9 +1922,22 @@ fun ResultScreen(
                 isRealAiGenerated = metrics.isRealAiGenerated
             )
 
+            // 9. Re-Attempt Progress (when retrying the same prompt)
+            if (previousAttempt != null) {
+                Spacer(modifier = Modifier.height(14.dp))
+                ImprovementComparisonCard(
+                    currentScore = metrics.score,
+                    currentWpm = metrics.wpm,
+                    currentFillers = metrics.fillers,
+                    currentPauses = metrics.pauses,
+                    currentAccuracy = metrics.accuracy,
+                    previousSession = previousAttempt
+                )
+            }
+
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Additional Coaching Notes Card
+            // 10. Additional Coaching Notes Card
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
