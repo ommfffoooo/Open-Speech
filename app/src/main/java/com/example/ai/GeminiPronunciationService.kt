@@ -424,9 +424,9 @@ class GeminiPronunciationService {
             - Count silent pauses > 1 second in "pauses".
 
             FEEDBACK RULES:
-            1. "grammarFixedPassage" (Grammar-Fixed Version of the User's Exact Passage):
-               Take the learner's EXACT spoken passage from the audio and fix ONLY grammar mistakes, verb tenses, articles, prepositions, sentence structure, and remove spoken fillers ("um", "uh", "like", "actually").
-               STRICT RULE: Keep the learner's original ideas, sentence order, and simple everyday wording—do NOT upgrade vocabulary, do NOT add bracketed definitions, and do NOT invent new content.
+            1. "grammarFixedPassage" (Grammar & Vocabulary-Fixed Version of the User's Exact Passage):
+               Take the learner's EXACT spoken passage from the audio and fix grammar mistakes, verb tenses, articles, prepositions, sentence structure, remove spoken fillers ("um", "uh", "like", "actually"), and upgrade weak, repetitive, or awkward words to clearer, more natural vocabulary.
+               STRICT RULE: Keep the learner's original ideas and sentence order—do NOT invent new content or rewrite the whole story.
 
             2. "directFixes" ("What you should have said"):
                Pick 2-3 awkward, wordy, or grammatically rough sentences actually spoken by the learner.
