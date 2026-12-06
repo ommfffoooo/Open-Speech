@@ -1859,13 +1859,13 @@ fun ResultScreen(
                             Spacer(modifier = Modifier.width(10.dp))
                             Column {
                                 Text(
-                                    text = "Grammar-Fixed Passage",
+                                    text = "Grammar & Vocabulary-Fixed Passage",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = TextPrimary
                                 )
                                 Text(
-                                    text = "Your exact speech with grammar & fillers fixed",
+                                    text = "Your exact speech with grammar, vocabulary & fillers fixed",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = TextSecondary
                                 )
