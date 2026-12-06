@@ -126,7 +126,8 @@ data class PronunciationAccentFeedback(
     val extraMetrics: ExtraSpeechMetrics = ExtraSpeechMetrics(),
     val spotlight: SpotlightFeedback = SpotlightFeedback(),
     val nextQuestion: AdaptivePrompt? = null,
-    val modelUsed: String = ""
+    val modelUsed: String = "",
+    val grammarFixedPassage: String = ""
 )
 
 data class WordUpgrade(val original: String, val better: String)
@@ -423,27 +424,31 @@ class GeminiPronunciationService {
             - Count silent pauses > 1 second in "pauses".
 
             FEEDBACK RULES:
-            1. "directFixes" ("What you should have said"):
+            1. "grammarFixedPassage" (Grammar-Fixed Version of the User's Exact Passage):
+               Take the learner's EXACT spoken passage from the audio and fix ONLY grammar mistakes, verb tenses, articles, prepositions, sentence structure, and remove spoken fillers ("um", "uh", "like", "actually").
+               STRICT RULE: Keep the learner's original ideas, sentence order, and simple everyday wording—do NOT upgrade vocabulary, do NOT add bracketed definitions, and do NOT invent new content.
+
+            2. "directFixes" ("What you should have said"):
                Pick 2-3 awkward, wordy, or grammatically rough sentences actually spoken by the learner.
                Give side-by-side upgrades ("youSaid" -> "sayInstead"). If "sayInstead" introduces an advanced or uncommon word, put its simple English meaning in brackets right beside it.
                Example:
                youSaid: "I was doing many tasks together so it became very hard to finish on time."
                sayInstead: "I was juggling (handling several things at once) multiple deadlines, which delayed delivery."
 
-            2. "betterVersions" (Two Full Rewrites of the learner's ACTUAL story/opinion, filling any missed ${ctx.activeFramework.code} steps):
+            3. "betterVersions" (Two Full Rewrites of the learner's ACTUAL story/opinion, filling any missed ${ctx.activeFramework.code} steps):
                - "natural": Clean, simple everyday English the learner can realistically speak right now without sounding scripted.
                - "polished": Higher-impact phrasing suited for interviews, IELTS, or formal discussions.
                SIMPLE-ENGLISH BRACKET RULE:
                In EACH rewrite, put a short (simple meaning) in brackets right beside ONLY 2 to 4 genuinely advanced or uncommon words. NEVER define basic everyday words.
 
-            3. "frameworkCheck" & "extraMetrics":
+            4. "frameworkCheck" & "extraMetrics":
                - "frameworkCheck": list which steps of ${ctx.activeFramework.code} were covered vs missed.
                - "answerFirstDirect" & "answerFirstNote": Did the opening sentence directly answer the prompt?
                - "signpostingUsed" & "signpostingNote": Did they use clear bridge phrases between steps?
                - "fillerToPauseNote": Evaluate filler-to-pause ratio.
                - "concisenessFlag" & "concisenessNote": Set concisenessFlag=true if they repeated the same idea just to fill time.
 
-            4. "spotlight":
+            5. "spotlight":
                - "whatHeldUp": 1-2 encouraging sentences confirming what held up well.
                - "primaryIssue": Pick ONE biggest weakness: "fillers", "vocab_phrasing", "framework", "pace", "grammar", "none".
                - "issueHeadline": Short punchy title of that #1 flaw.
@@ -451,7 +456,7 @@ class GeminiPronunciationService {
                - "matchedDrillTitle" & "matchedDrillAction": Match strictly to primaryIssue.
                - "nextGoal": One crisp sentence stating the single goal for the next attempt.
 
-            5. "nextQuestion" (PRE-GENERATE THE NEXT SHORT ADAPTIVE QUESTION IN THIS SAME RESPONSE):
+            6. "nextQuestion" (PRE-GENERATE THE NEXT SHORT ADAPTIVE QUESTION IN THIS SAME RESPONSE):
                - Recent sessions:
                  $recentStatsBlock
                - Required next framework: ${ctx.nextFramework.code} (${ctx.nextFramework.fullName})
@@ -528,6 +533,7 @@ class GeminiPronunciationService {
         return obj(
             mapOf(
                 "transcription" to str(),
+                "grammarFixedPassage" to str(),
                 "pronunciationScore" to intType(),
                 "accentClarityScore" to intType(),
                 "detectedAccentProfile" to str(),
@@ -603,6 +609,7 @@ class GeminiPronunciationService {
         return try {
             val obj = JSONObject(stripCodeFences(jsonString))
             val transcription = obj.optString("transcription", "Speech recording analyzed successfully.")
+            val grammarFixedPassage = obj.optString("grammarFixedPassage", "").trim()
             val pronunciationScore = obj.optInt("pronunciationScore", 88).coerceIn(0, 100)
             val accentClarityScore = obj.optInt("accentClarityScore", 84).coerceIn(0, 100)
             val detectedAccentProfile = obj.optString(
@@ -754,7 +761,8 @@ class GeminiPronunciationService {
                 extraMetrics = extraMetrics,
                 spotlight = spotlight,
                 nextQuestion = nextQuestion,
-                modelUsed = modelUsed
+                modelUsed = modelUsed,
+                grammarFixedPassage = grammarFixedPassage
             )
         } catch (e: Exception) {
             Log.e("GeminiAI", "Failed to parse Gemini feedback JSON", e)
@@ -795,7 +803,8 @@ class GeminiPronunciationService {
             isRealAiGenerated = false,
             cefr = null,
             cefrJustification = "",
-            modelUsed = "demo"
+            modelUsed = "demo",
+            grammarFixedPassage = ""
         )
     }
 
